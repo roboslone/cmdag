@@ -1,0 +1,820 @@
+//! Interactive TUI: live task graph, O/T toggles, scrolling, and a colored
+//! summary after execution. The engine runs silently in a worker thread; this
+//! module polls its snapshot and renders with crossterm.
+
+use std::io::{self, IsTerminal, Write};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, size, Clear, ClearType, EnterAlternateScreen,
+    LeaveAlternateScreen,
+};
+use indexmap::IndexMap;
+
+use crate::exec::{
+    self, format_duration, Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus,
+};
+use crate::spec::Spec;
+use crate::summary;
+
+const GREEN: &str = "32";
+const YELLOW: &str = "33";
+const RED: &str = "31";
+const BLUE: &str = "34";
+const WHITE: &str = "37";
+const DIM: &str = "90";
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// Reserved width for the right-aligned timer column. The timer is the only
+/// element that changes width while running; keeping it in a fixed column means
+/// its width changes cannot shift the task/command text or truncation.
+const TIMER_WIDTH: usize = 16;
+
+fn marker(status: TaskStatus, spinner: Option<usize>) -> String {
+    match status {
+        TaskStatus::Succeeded => "[✔]".to_string(),
+        TaskStatus::Skipped => "[\u{2013}]".to_string(),
+        TaskStatus::Failed => "[x]".to_string(),
+        TaskStatus::Running => match spinner {
+            Some(frame) => format!("[{}]", SPINNER[frame % SPINNER.len()]),
+            None => "[⣟]".to_string(),
+        },
+        TaskStatus::Pending => "[·]".to_string(),
+    }
+}
+
+fn marker_color(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Succeeded => GREEN,
+        TaskStatus::Skipped => YELLOW,
+        TaskStatus::Failed => RED,
+        TaskStatus::Running => BLUE,
+        TaskStatus::Pending => WHITE,
+    }
+}
+
+fn paint(color: &str, text: &str) -> String {
+    format!("\x1b[{color}m{text}\x1b[0m")
+}
+
+fn command_label(raw: &str) -> String {
+    const LIMIT: usize = 60;
+    let mut chars = raw.chars();
+    let head: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+fn task_line(result: &TaskResult, spinner: Option<usize>, width: usize) -> String {
+    let timer = match result.status {
+        TaskStatus::Pending => String::new(),
+        _ => format_duration(result.duration()),
+    };
+    let base = format!(
+        "{} {}",
+        paint(marker_color(result.status), &marker(result.status, spinner)),
+        result.name
+    );
+    with_timer(&base, &timer, width)
+}
+
+fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
+    let (marker, color) = if command.code == 0 {
+        ("[✔]", GREEN)
+    } else {
+        ("[x]", RED)
+    };
+    let label = command_label(&command.raw);
+    let base = format!("    {} {}", paint(color, marker), label);
+    with_timer(&base, &format_duration(command.duration), width)
+}
+
+fn output_lines(command: &crate::exec::CommandResult, indent: usize) -> Vec<String> {
+    command
+        .tail
+        .iter()
+        .map(|line| format!("{}{}", " ".repeat(indent), paint(DIM, line)))
+        .collect()
+}
+
+/// Build the full screen (without scrolling) for the current state.
+#[cfg(test)]
+pub fn build_lines(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    show_output: bool,
+    width: usize,
+) -> Vec<String> {
+    render_lines(order, results, None, show_tree, show_output, None, width)
+}
+
+/// Build the screen including the command currently running for each task.
+pub fn build_lines_with_current(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    current: &IndexMap<String, LiveCommand>,
+    show_tree: bool,
+    show_output: bool,
+    spinner_frame: usize,
+    width: usize,
+) -> Vec<String> {
+    render_lines(
+        order,
+        results,
+        Some(current),
+        show_tree,
+        show_output,
+        Some(spinner_frame),
+        width,
+    )
+}
+
+/// Visible width of a line, ignoring ANSI escape sequences.
+fn visible_width(text: &str) -> usize {
+    let mut width = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if let Some(&next) = chars.peek() {
+                if next == '[' {
+                    chars.next();
+                    while let Some(&c) = chars.peek() {
+                        chars.next();
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                } else {
+                    chars.next();
+                }
+            }
+        } else {
+            width += 1;
+        }
+    }
+    width
+}
+
+/// Append a right-aligned timer in a fixed terminal-width column. The command
+/// head is truncated/padded to the remaining width, so a timer changing from
+/// "0.0s" to "10.0s" cannot move or re-truncate the text before it.
+fn with_timer(base: &str, timer: &str, width: usize) -> String {
+    if width <= TIMER_WIDTH {
+        return fit_line(base, width);
+    }
+    let head_width = width - TIMER_WIDTH;
+    let head = fit_line(base, head_width);
+    let pad = " ".repeat(head_width - visible_width(&head));
+    let timer_col = format!("{timer:>TIMER_WIDTH$}");
+    format!("{head}{pad}{timer_col}")
+}
+
+fn render_lines(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    current: Option<&IndexMap<String, LiveCommand>>,
+    show_tree: bool,
+    show_output: bool,
+    spinner: Option<usize>,
+    width: usize,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for name in order {
+        let Some(result) = results.get(name) else {
+            continue;
+        };
+        let live = current
+            .and_then(|map| map.get(name))
+            .filter(|_| result.status == TaskStatus::Running);
+        match result.status {
+            TaskStatus::Pending | TaskStatus::Skipped => {
+                lines.push(task_line(result, spinner, width));
+            }
+            _ => {
+                lines.push(task_line(result, spinner, width));
+                if show_tree {
+                    for command in &result.commands {
+                        lines.push(command_line(command, width));
+                        let is_last =
+                            std::ptr::eq(command, result.commands.last().expect("commands"));
+                        let show_output = command.code != 0
+                            || (result.status == TaskStatus::Running && show_output && is_last);
+                        if show_output {
+                            lines.extend(output_lines(command, 4));
+                        }
+                    }
+                    if let Some(live) = live {
+                        lines.push(live_command_line(live, spinner, width));
+                        if show_output {
+                            let tail = live.tail_snapshot();
+                            if !tail.is_empty() {
+                                lines.extend(live_output_lines(&tail, 4));
+                            }
+                        }
+                    }
+                } else if let Some(live) = live {
+                    lines.push(live_command_line(live, spinner, width));
+                    if show_output {
+                        let tail = live.tail_snapshot();
+                        if !tail.is_empty() {
+                            lines.extend(live_output_lines(&tail, 4));
+                        }
+                    }
+                } else if let Some(failed) =
+                    result.commands.iter().find(|command| command.code != 0)
+                {
+                    lines.extend(output_lines(failed, 4));
+                } else if result.status == TaskStatus::Running && show_output {
+                    if let Some(last) = result.commands.last() {
+                        if !last.tail.is_empty() {
+                            lines.extend(output_lines(last, 4));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn live_command_line(live: &LiveCommand, spinner: Option<usize>, width: usize) -> String {
+    let label = command_label(&live.raw);
+    let glyph = match spinner {
+        Some(frame) => SPINNER[frame % SPINNER.len()],
+        None => "⣟",
+    };
+    let base = format!("    {} {}", paint(BLUE, &format!("[{glyph}]")), label);
+    with_timer(&base, &format_duration(live.start.elapsed()), width)
+}
+
+fn live_output_lines(tail: &[String], indent: usize) -> Vec<String> {
+    tail.iter()
+        .map(|line| format!("{}{}", " ".repeat(indent), paint(DIM, line)))
+        .collect()
+}
+
+/// Trim a pre-colored line to `width` visible cells, preserving ANSI escapes.
+fn fit_line(line: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut visible = 0usize;
+    let mut truncated = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            out.push(ch);
+            if let Some(&next) = chars.peek() {
+                if next == '[' {
+                    out.push(next);
+                    chars.next();
+                    while let Some(&c) = chars.peek() {
+                        out.push(c);
+                        chars.next();
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                } else if let Some(c) = chars.next() {
+                    out.push(c);
+                }
+            }
+            continue;
+        }
+        if visible >= width {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        visible += 1;
+    }
+    if truncated {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
+/// Index of the live command line, used to keep it in view.
+fn live_line_index(lines: &[String], current: &IndexMap<String, LiveCommand>) -> Option<usize> {
+    let live = current.values().last()?;
+    let label = command_label(&live.raw);
+    lines.iter().rposition(|line| line.contains(&label))
+}
+
+/// Run the TUI until the engine finishes, then print the colored summary.
+/// Returns the process exit code (4 if not attached to a TTY).
+pub fn run_tui(
+    spec: &Spec,
+    order: &[String],
+    execution: ExecutionOptions,
+    initial_show_tree: bool,
+    initial_show_output: bool,
+) -> i32 {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!("cmdag: error: TUI requires an interactive terminal");
+        return 4;
+    }
+
+    exec::set_plain(false);
+
+    let engine = Arc::new(Engine::new(spec, order, execution));
+    let (code_tx, code_rx) = mpsc::channel::<i32>();
+    let engine_handle = {
+        let engine = Arc::clone(&engine);
+        thread::spawn(move || {
+            let code = engine.run();
+            let _ = code_tx.send(code);
+        })
+    };
+
+    let mut stdout = io::stdout();
+    if enable_raw_mode().is_err() || execute!(stdout, EnterAlternateScreen, Hide).is_err() {
+        let _ = disable_raw_mode();
+        let _ = execute!(stdout, LeaveAlternateScreen, Show);
+        return 4;
+    }
+
+    let mut show_tree = initial_show_tree;
+    let mut show_output = initial_show_output;
+    let mut offset = 0usize;
+    let mut follow = true;
+    let mut spinner_frame = 0usize;
+    let exit_code: i32 = loop {
+        let (results, current) = engine.snapshot_live();
+        let (cols, rows) = size().unwrap_or((80, 24));
+        let width = usize::from(cols.max(1));
+        let height = usize::from(rows.max(1));
+        let lines = build_lines_with_current(
+            order,
+            &results,
+            &current,
+            show_tree,
+            show_output,
+            spinner_frame,
+            width,
+        );
+        if follow {
+            if let Some(index) = live_line_index(&lines, &current) {
+                if index < offset || index + 1 > offset + height {
+                    offset = index.saturating_sub(height / 2);
+                }
+            }
+        }
+        let max_offset = lines.len().saturating_sub(height);
+        if offset > max_offset {
+            offset = max_offset;
+        }
+        let end = (offset + height).min(lines.len());
+
+        let drawn = (|| -> io::Result<()> {
+            execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
+            for (idx, line) in lines[offset..end].iter().enumerate() {
+                let row = idx;
+                execute!(
+                    stdout,
+                    MoveTo(0, u16::try_from(row).expect("row fits u16")),
+                    Clear(ClearType::UntilNewLine)
+                )?;
+                write!(stdout, "{}", fit_line(line, width))?;
+            }
+            stdout.flush()
+        })();
+
+        if drawn.is_err() {
+            break 1;
+        }
+
+        if let Ok(code) = code_rx.try_recv() {
+            break code;
+        }
+
+        spinner_frame = spinner_frame.wrapping_add(1);
+
+        if event::poll(Duration::from_millis(50)).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
+                    KeyCode::Char('c')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                    {
+                        // Raw mode delivers Ctrl+C as a key, not SIGINT.
+                        // Re-raise it so the existing interrupt handler and
+                        // exit codes (1, then 130 on a second press) apply.
+                        unsafe {
+                            libc::kill(std::process::id() as i32, libc::SIGINT);
+                        }
+                    }
+                    KeyCode::Char('o') | KeyCode::Char('O') => show_output = !show_output,
+                    KeyCode::Char('t') | KeyCode::Char('T') => show_tree = !show_tree,
+                    KeyCode::Char('g') => follow = true,
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        offset = offset.saturating_sub(1);
+                        follow = false;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        offset += 1;
+                        follow = false;
+                    }
+                    KeyCode::PageUp => {
+                        offset = offset.saturating_sub(height / 2);
+                        follow = false;
+                    }
+                    KeyCode::PageDown => {
+                        offset += height / 2;
+                        follow = false;
+                    }
+                    KeyCode::Home => {
+                        offset = 0;
+                        follow = false;
+                    }
+                    KeyCode::End => {
+                        offset = usize::MAX;
+                        follow = false;
+                    }
+                    _ => {}
+                },
+                Ok(Event::Resize(_, _)) => {}
+                _ => {}
+            }
+        }
+    };
+
+    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    let _ = disable_raw_mode();
+
+    let results = engine.snapshot();
+    let mut out = io::stdout();
+    let _ = summary::print_summary_colored(order, &results, show_tree, &mut out);
+    let _ = out.flush();
+
+    let _ = engine_handle.join();
+    exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn command(code: i32, raw: &str, tail: &[&str]) -> crate::exec::CommandResult {
+        crate::exec::CommandResult {
+            index: 1,
+            raw: raw.to_string(),
+            code,
+            duration: Duration::from_millis(10),
+            log: PathBuf::from("/tmp/log"),
+            tail: tail.iter().map(|line| line.to_string()).collect(),
+            truncated: false,
+        }
+    }
+
+    fn command_timed(
+        code: i32,
+        raw: &str,
+        tail: &[&str],
+        duration: Duration,
+    ) -> crate::exec::CommandResult {
+        let mut command = command(code, raw, tail);
+        command.duration = duration;
+        command
+    }
+
+    fn task(
+        name: &str,
+        status: TaskStatus,
+        commands: Vec<crate::exec::CommandResult>,
+    ) -> TaskResult {
+        TaskResult {
+            name: name.to_string(),
+            status,
+            start: Instant::now() - Duration::from_secs(2),
+            end: Some(Instant::now()),
+            conditions: Vec::new(),
+            commands,
+        }
+    }
+
+    #[test]
+    fn tree_shows_commands_and_failed_output_but_not_successful_output() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "ok".to_string(),
+            task(
+                "ok",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo ok", &["ok-output"])],
+            ),
+        );
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![
+                    command(0, "echo good", &["good-output"]),
+                    command(1, "echo bad", &["bad-output"]),
+                ],
+            ),
+        );
+
+        let lines = build_lines(
+            &["ok".to_string(), "bad".to_string()],
+            &results,
+            true,
+            false,
+            80,
+        );
+        let tree = |needle: &str| lines.iter().any(|line| line.contains(needle));
+
+        assert!(tree("echo good"), "tree: {lines:#?}");
+        assert!(tree("echo bad"), "tree: {lines:#?}");
+        assert!(tree("bad-output"), "tree: {lines:#?}");
+        assert!(
+            !tree("ok-output"),
+            "succeeded output should not render: {lines:#?}"
+        );
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("echo good") && line.starts_with("    ")));
+    }
+
+    #[test]
+    fn plain_view_hides_commands_and_shows_failed_output() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![command(1, "echo bad", &["bad-output"])],
+            ),
+        );
+
+        let lines = build_lines(&["bad".to_string()], &results, false, false, 80);
+        assert!(!lines.iter().any(|line| line.contains("echo bad")));
+        assert!(lines.iter().any(|line| line.contains("bad-output")));
+        assert!(lines
+            .iter()
+            .any(|line| line.starts_with("    ") && line.contains("bad-output")));
+    }
+
+    #[test]
+    fn pending_and_skipped_tasks_have_no_commands() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "pending".to_string(),
+            task(
+                "pending",
+                TaskStatus::Pending,
+                vec![command(0, "echo nope", &[])],
+            ),
+        );
+        results.insert(
+            "skipped".to_string(),
+            task(
+                "skipped",
+                TaskStatus::Skipped,
+                vec![command(0, "echo nope", &[])],
+            ),
+        );
+
+        let lines = build_lines(
+            &["pending".to_string(), "skipped".to_string()],
+            &results,
+            true,
+            false,
+            80,
+        );
+        assert!(!lines.iter().any(|line| line.contains("echo nope")));
+        assert!(lines.iter().any(|line| line.contains("pending")));
+        assert!(lines.iter().any(|line| line.contains("skipped")));
+    }
+
+    #[test]
+    fn running_task_output_follows_show_output() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "run".to_string(),
+            task(
+                "run",
+                TaskStatus::Running,
+                vec![command(0, "echo running", &["running-output"])],
+            ),
+        );
+
+        let hidden = build_lines(&["run".to_string()], &results, false, false, 80);
+        assert!(!hidden.iter().any(|line| line.contains("running-output")));
+
+        let shown = build_lines(&["run".to_string()], &results, false, true, 80);
+        assert!(shown.iter().any(|line| line.contains("running-output")));
+    }
+
+    #[test]
+    fn running_marker_animates_across_frames() {
+        let mut results = IndexMap::new();
+        results.insert("run".to_string(), task("run", TaskStatus::Running, vec![]));
+        let order = ["run".to_string()];
+        let empty: IndexMap<String, LiveCommand> = IndexMap::new();
+
+        let frames: Vec<String> = (0..12)
+            .map(|frame| {
+                build_lines_with_current(&order, &results, &empty, true, false, frame, 80)
+                    .join("\n")
+            })
+            .collect();
+
+        assert!(frames[0].contains("[⠋]"), "frame 0: {}", frames[0]);
+        assert!(frames[1].contains("[⠙]"), "frame 1: {}", frames[1]);
+        assert_ne!(frames[0], frames[1]);
+    }
+
+    #[test]
+    fn tree_output_indent_is_four_spaces() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![command(1, "echo bad", &["bad-output"])],
+            ),
+        );
+
+        let lines = build_lines(&["bad".to_string()], &results, true, false, 80);
+        let output = lines
+            .iter()
+            .find(|line| line.contains("bad-output"))
+            .expect("failed output");
+
+        assert!(output.starts_with("    "), "{output:?}");
+        assert!(!output.starts_with("        "), "{output:?}");
+    }
+
+    #[test]
+    fn tree_layout_uses_four_spaces_and_no_padded_columns() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "a".to_string(),
+            task(
+                "a",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+            ),
+        );
+        results.insert(
+            "c".to_string(),
+            task(
+                "c",
+                TaskStatus::Failed,
+                vec![command(1, "echo bad", &["bad-output"])],
+            ),
+        );
+
+        let lines = build_lines(
+            &["a".to_string(), "c".to_string()],
+            &results,
+            true,
+            false,
+            80,
+        );
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+
+        let one = stripped
+            .iter()
+            .find(|line| line.contains("echo one"))
+            .expect("echo one");
+        assert!(one.starts_with("    [✔] echo one"), "echo one: {one:?}");
+        assert_eq!(visible_width(one), 80);
+        assert!(
+            one.ends_with(&format!("{:>16}", "0.0s")),
+            "timer not right-aligned: {one:?}"
+        );
+
+        let bad = stripped
+            .iter()
+            .find(|line| line.contains("bad-output"))
+            .expect("bad output");
+        assert_eq!(bad, "    bad-output");
+
+        let a = stripped
+            .iter()
+            .find(|line| line.starts_with("[✔] a"))
+            .expect("task a");
+        assert!(a.starts_with("[✔] a"), "task line: {a:?}");
+        assert_eq!(visible_width(a), 80);
+        assert!(
+            a.ends_with(&format!("{:>16}", "2s")),
+            "task timer not right-aligned: {a:?}"
+        );
+    }
+
+    #[test]
+    fn timers_are_right_aligned_and_do_not_shift_content() {
+        let build = |duration: Duration| {
+            let mut results = IndexMap::new();
+            results.insert(
+                "t".to_string(),
+                task(
+                    "t",
+                    TaskStatus::Succeeded,
+                    vec![command_timed(0, "echo work", &[], duration)],
+                ),
+            );
+            let lines = build_lines(&["t".to_string()], &results, true, false, 80);
+            lines
+                .into_iter()
+                .find(|line| line.contains("echo work"))
+                .expect("command line")
+        };
+
+        let short = strip_ansi(&build(Duration::from_millis(10)));
+        let long = strip_ansi(&build(Duration::from_millis(12_300)));
+
+        assert_eq!(visible_width(&short), 80);
+        assert_eq!(visible_width(&long), 80);
+        assert_eq!(
+            &short[..short.len() - TIMER_WIDTH],
+            &long[..long.len() - TIMER_WIDTH],
+            "timer width changed the head/content before it"
+        );
+        assert!(short.ends_with(&format!("{:>16}", "0.0s")));
+        assert!(long.ends_with(&format!("{:>16}", "12.3s")));
+        assert!(short.starts_with("    [✔] echo work"));
+        assert!(long.starts_with("    [✔] echo work"));
+    }
+
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                if let Some(&next) = chars.peek() {
+                    if next == '[' {
+                        chars.next();
+                        while let Some(&c) = chars.peek() {
+                            chars.next();
+                            if ('\u{40}'..='\u{7e}').contains(&c) {
+                                break;
+                            }
+                        }
+                    } else {
+                        chars.next();
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fit_line_truncates_visible_width_and_keeps_ansi() {
+        let line = "\x1b[32mabcdef\x1b[0m";
+        let fitted = fit_line(line, 4);
+
+        assert_eq!(visible_width(&fitted), 4);
+        assert!(fitted.starts_with("\x1b[32m"));
+        assert!(fitted.contains("abcd"));
+        assert!(!fitted.contains("ef"));
+        assert!(fitted.ends_with("\x1b[0m"));
+    }
+
+    fn visible_width(text: &str) -> usize {
+        let mut width = 0;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                if let Some(&next) = chars.peek() {
+                    if next == '[' {
+                        chars.next();
+                        while let Some(&c) = chars.peek() {
+                            chars.next();
+                            if ('\u{40}'..='\u{7e}').contains(&c) {
+                                break;
+                            }
+                        }
+                    } else {
+                        chars.next();
+                    }
+                }
+            } else {
+                width += 1;
+            }
+        }
+        width
+    }
+}

@@ -1,0 +1,539 @@
+use std::fs;
+use std::io::Read;
+use std::io::Write;
+use std::mem::ManuallyDrop;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use pty::fork::{Fork, Master};
+use tempfile::TempDir;
+
+struct TuiSession {
+    child_pid: i32,
+    master: Master,
+    output: Arc<Mutex<Vec<u8>>>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl TuiSession {
+    fn spawn(spec: &Path, log_dir: &Path, task: &str) -> Self {
+        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, false)
+    }
+
+    fn spawn_show_tree(spec: &Path, log_dir: &Path, task: &str) -> Self {
+        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, true)
+    }
+
+    fn spawn_size(spec: &Path, log_dir: &Path, task: Option<&str>, cols: u16, rows: u16) -> Self {
+        Self::spawn_inner(spec, log_dir, task, cols, rows, false, false)
+    }
+
+    fn spawn_serial(spec: &Path, log_dir: &Path) -> Self {
+        Self::spawn_inner(spec, log_dir, Some("*"), 100, 10, true, false)
+    }
+
+    fn spawn_serial_size(spec: &Path, log_dir: &Path, rows: u16) -> Self {
+        Self::spawn_inner(spec, log_dir, Some("*"), 100, rows, true, false)
+    }
+
+    fn spawn_inner(
+        spec: &Path,
+        log_dir: &Path,
+        task: Option<&str>,
+        cols: u16,
+        rows: u16,
+        serial: bool,
+        cli_show_tree: bool,
+    ) -> Self {
+        let mut args = vec![
+            env!("CARGO_BIN_EXE_cmdag").to_string(),
+            "--ui".to_string(),
+            "tui".to_string(),
+            "--spec".to_string(),
+            spec.display().to_string(),
+            "--log-dir".to_string(),
+            log_dir.display().to_string(),
+        ];
+        if cli_show_tree {
+            args.push("--show-tree".to_string());
+            args.push("true".to_string());
+        }
+        if serial {
+            args.push("--concurrency".to_string());
+            args.push("1".to_string());
+        }
+        if let Some(task) = task {
+            args.push(task.to_string());
+        }
+
+        // Leak the pty owner: the test process keeps the master fd open for
+        // the duration of the run, and the OS closes it when it exits.
+        let fork = ManuallyDrop::new(Fork::from_ptmx().expect("fork pty"));
+        match &*fork {
+            Fork::Child(slave) => {
+                let window = libc::winsize {
+                    ws_row: rows,
+                    ws_col: cols,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                };
+                unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &window) };
+                let _ = Command::new(&args[0])
+                    .args(&args[1..])
+                    .env("TERM", "xterm-256color")
+                    .exec();
+                std::process::exit(127);
+            }
+            Fork::Parent(pid, master) => {
+                let pid = *pid;
+                let master = *master;
+                let output = Arc::new(Mutex::new(Vec::new()));
+                let reader_output = Arc::clone(&output);
+                let reader = thread::spawn(move || {
+                    let mut master = master;
+                    let mut buffer = [0u8; 8192];
+                    loop {
+                        match master.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(count) => reader_output
+                                .lock()
+                                .unwrap()
+                                .extend_from_slice(&buffer[..count]),
+                        }
+                    }
+                });
+                Self {
+                    child_pid: pid,
+                    master,
+                    output,
+                    reader: Some(reader),
+                }
+            }
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        self.output.lock().unwrap().clone()
+    }
+
+    fn contains(&self, needle: &[u8]) -> bool {
+        self.bytes()
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    fn alive(&mut self) -> bool {
+        let mut status = 0;
+        let result = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
+        result == 0
+    }
+
+    /// Wait until all needles appear while the child is still running.
+    fn wait_for_live(&mut self, needles: &[&[u8]], timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.alive() && needles.iter().all(|needle| self.contains(needle)) {
+                return true;
+            }
+            if !self.alive() || Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_exit(&mut self, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut status = 0;
+            let result = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
+            if result == self.child_pid {
+                if libc::WIFEXITED(status) {
+                    return Some(libc::WEXITSTATUS(status));
+                }
+                return None;
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let window = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        unsafe {
+            libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &window);
+            libc::kill(self.child_pid, libc::SIGWINCH);
+        }
+    }
+
+    fn send_bytes(&mut self, bytes: &[u8]) {
+        self.master.write_all(bytes).expect("write to pty");
+    }
+}
+
+impl Drop for TuiSession {
+    fn drop(&mut self) {
+        unsafe {
+            libc::kill(self.child_pid, libc::SIGKILL);
+            let mut status = 0;
+            libc::waitpid(self.child_pid, &mut status, 0);
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn write_spec(dir: &TempDir, body: &str) -> PathBuf {
+    let path = dir.path().join("tasks.toml");
+    fs::write(&path, body).expect("write spec");
+    path
+}
+
+fn dump(session: &TuiSession) -> String {
+    String::from_utf8_lossy(&session.bytes()).replace("\r\n", "\n")
+}
+
+#[test]
+fn tui_live_tree_shows_running_command_and_partial_output() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"for i in 1 2 3 4 5; do echo line$i; sleep 0.3; done; sleep 2\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"for i in", b"line3"], Duration::from_secs(8)),
+        "live frame not seen:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_live_non_tree_shows_running_command_and_partial_output() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = true\n\n[tasks.work]\ncmd = [\"for i in 1 2 3 4 5; do echo line$i; sleep 0.3; done; sleep 2\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"for i in", b"line3"], Duration::from_secs(8)),
+        "live frame not seen:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_tree_shows_completed_commands_before_running() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo first-done\", \"for i in 1 2 3 4 5; do echo second$i; sleep 0.3; done; sleep 1\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"echo first-done", b"second2"], Duration::from_secs(8)),
+        "completed command not visible before completion:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_live_survives_resize() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"for i in 1 2 3 4 5; do echo line$i; sleep 0.3; done; sleep 3\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"for i in", b"line3"], Duration::from_secs(8)),
+        "live frame not seen before resize:\n{}",
+        dump(&session)
+    );
+    session.resize(60, 20);
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_live_narrow_terminal_truncates_lines() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo LIVE-NARROW; yes a | head -c 200; echo; for i in 1 2 3; do echo line$i; sleep 0.3; done; sleep 1\"]\n",
+    );
+    let mut session = TuiSession::spawn_size(&spec, &dir.path().join("logs"), Some("work"), 40, 20);
+
+    assert!(
+        session.wait_for_live(&[b"LIVE-NARROW", b"line2"], Duration::from_secs(8)),
+        "live frame not seen at 40 columns:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_live_follows_running_task_in_small_viewport() {
+    let dir = TempDir::new().unwrap();
+    let mut body = String::from("[options]\nshow-tree = true\nshow-output = true\n\n");
+    for i in 1..=11 {
+        body.push_str(&format!("[tasks.t{i}]\ncmd = [\"sleep 0.05\"]\n\n"));
+    }
+    body.push_str("[tasks.t12]\ncmd = [\"echo slow-marker; sleep 3\"]\n");
+    let spec = write_spec(&dir, &body);
+    let mut session = TuiSession::spawn_serial(&spec, &dir.path().join("logs"));
+
+    assert!(
+        session.wait_for_live(&[b"slow-marker"], Duration::from_secs(10)),
+        "running task not kept in view:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_tree_shows_completed_commands_of_finished_tasks() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.first]\ncmd = [\"echo first-one\", \"echo first-two\"]\n\n[tasks.second]\ncmd = [\"echo second-live; sleep 3\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
+
+    assert!(
+        session.wait_for_live(&[b"first-two", b"second-live"], Duration::from_secs(8)),
+        "completed commands of a finished task not visible:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_ctrl_c_interrupts_run_and_prints_summary() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo start; sleep 10\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"sleep 10"], Duration::from_secs(8)),
+        "live frame not seen before Ctrl+C:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    let code = session.wait_exit(Duration::from_secs(5));
+    assert_eq!(code, Some(1), "output:\n{}", dump(&session));
+    assert!(
+        dump(&session).contains("work"),
+        "summary missing interrupted task:\n{}",
+        dump(&session)
+    );
+}
+
+#[test]
+fn tui_double_ctrl_c_exits_130() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+            &dir,
+            "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"sh -c 'trap \\\"\\\" INT; while true; do sleep 0.2; done'\"]\n",
+        );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"while true"], Duration::from_secs(8)),
+        "live frame not seen before Ctrl+C:\\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    thread::sleep(Duration::from_millis(100));
+    session.send_bytes(b"\x03");
+    assert_eq!(
+        session.wait_exit(Duration::from_secs(5)),
+        Some(130),
+        "output:\\n{}",
+        dump(&session)
+    );
+}
+
+#[test]
+fn tui_six_task_dag_screen_has_completed_commands_and_compact_indent() {
+    let dir = TempDir::new().unwrap();
+    let spec = six_task_spec(&dir);
+    let mut session = TuiSession::spawn_serial(&spec, &dir.path().join("logs"));
+
+    assert!(
+        session.wait_for_live(&[b"t6-2"], Duration::from_secs(10)),
+        "t6 did not reach its second command:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+    let screen = screen_contents(&session.bytes(), 10, 100);
+
+    assert!(
+        screen.contains("echo t6-1") && screen.contains("echo t6-2"),
+        "running task commands not on screen:\n{screen}"
+    );
+
+    let t6_line = screen
+        .lines()
+        .find(|line| line.trim_start().starts_with('[') && line.trim_start().contains(" t6 "))
+        .expect("t6 task line");
+    assert!(t6_line.starts_with('['), "task line indented: {t6_line:?}");
+
+    for needle in ["echo t6-1", "echo t6-2"] {
+        let line = screen
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing from screen:\n{screen}"));
+        assert!(
+            line.starts_with("    ") && !line.starts_with("        "),
+            "{needle} indent: {line:?}"
+        );
+    }
+    assert!(!screen.contains('\t'), "tab in screen:\n{screen}");
+}
+
+#[test]
+fn tui_six_task_small_screen_keeps_running_task_block() {
+    let dir = TempDir::new().unwrap();
+    let spec = six_task_spec(&dir);
+    let mut session = TuiSession::spawn_serial_size(&spec, &dir.path().join("logs"), 8);
+
+    assert!(
+        session.wait_for_live(&[b"t6-2"], Duration::from_secs(10)),
+        "t6 did not reach its second command:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+    let screen = screen_contents(&session.bytes(), 8, 100);
+
+    assert!(
+        screen.contains("echo t6-1") && screen.contains("echo t6-2"),
+        "running task block not visible at 8 rows:\n{screen}"
+    );
+    let t6_line = screen
+        .lines()
+        .find(|line| line.trim_start().starts_with('[') && line.trim_start().contains(" t6 "))
+        .expect("t6 task line");
+    assert!(t6_line.starts_with('['), "task line indented: {t6_line:?}");
+}
+
+fn six_task_spec(dir: &TempDir) -> PathBuf {
+    let mut body = String::from("[options]\nshow-tree = true\nshow-output = true\n\n");
+    for i in 1..=6 {
+        let tail = if i == 6 { "; sleep 2" } else { "" };
+        body.push_str(&format!(
+            "[tasks.t{i}]\ncmd = [\"echo t{i}-1\", \"echo t{i}-2{tail}\"]\n\n"
+        ));
+    }
+    write_spec(dir, &body)
+}
+
+#[test]
+fn tui_toggle_tree_shows_completed_commands() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo done\", \"sleep 5\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"sleep 5"], Duration::from_secs(5)),
+        "no live command:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"t");
+    thread::sleep(Duration::from_millis(300));
+
+    let screen = screen_contents(&session.bytes(), 30, 100);
+    assert!(
+        screen.contains("echo done") && screen.contains("sleep 5"),
+        "toggle did not show the completed command:\n{screen}"
+    );
+    let line = screen
+        .lines()
+        .find(|line| line.contains("echo done"))
+        .expect("completed command line");
+    assert!(
+        line.starts_with("    ") && !line.starts_with("        "),
+        "completed command indent: {line:?}\n{screen}"
+    );
+    assert!(!screen.contains('\t'), "tab in screen:\n{screen}");
+}
+
+#[test]
+fn tui_cli_show_tree_shows_completed_commands_of_running_task() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo done\", \"sleep 5\"]\n",
+    );
+    let mut session = TuiSession::spawn_show_tree(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"sleep 5"], Duration::from_secs(8)),
+        "live frame not seen before checking the tree:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+    let screen = screen_contents(&session.bytes(), 30, 100);
+
+    assert!(
+        screen.contains("echo done") && screen.contains("sleep 5"),
+        "CLI --show-tree did not show the running task's completed command:\n{screen}"
+    );
+}
+
+#[test]
+fn tui_running_task_completed_commands_visible_in_small_screen() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo c1\", \"echo c2\", \"echo c3\", \"echo c4\", \"echo c5; sleep 5\"]\n",
+    );
+    let mut session =
+        TuiSession::spawn_size(&spec, &dir.path().join("logs"), Some("work"), 100, 12);
+
+    assert!(
+        session.wait_for_live(&[b"c5"], Duration::from_secs(8)),
+        "live frame not seen before checking completed commands:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+    let screen = screen_contents(&session.bytes(), 12, 100);
+
+    assert!(
+        screen.contains("echo c1") && screen.contains("echo c5"),
+        "running task completed commands not visible:\n{screen}"
+    );
+}
+
+fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
+    let mut parser = vt100::Parser::new(rows, cols, 0);
+    parser.process(bytes);
+    parser.screen().contents()
+}

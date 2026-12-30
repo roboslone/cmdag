@@ -1,0 +1,126 @@
+# cmdag
+
+Run named tasks from a declarative `tasks.toml` DAG: dependencies, glob selection,
+env/dir expansion, per-command logs, concurrency, conditions, and a final plain
+summary. Single Rust binary, Unix/macOS only.
+
+## Install
+
+From a checkout or before publishing:
+
+```sh
+cargo install --path .
+# or, using the repository directly:
+cargo install --git https://github.com/roboslone/cmdag
+```
+
+Once published to crates.io:
+
+```sh
+cargo install cmdag
+cmdag --version
+```
+
+Prebuilt binaries are not published yet. Unix/macOS only; Windows unsupported.
+
+## Usage
+
+```sh
+cmdag                                     # list tasks (exit 0)
+cmdag 'update:*'                          # run tasks matching a glob (or alias)
+cmdag --spec path/to/tasks.toml build test
+cmdag --ui plain --concurrency 4 --log-dir ./logs --tail-lines 20
+cmdag --show-tree 'failed:*'
+```
+
+Options: `--spec <path>`, `--ui plain|tui`, `--concurrency <n>` (0 = unlimited),
+`--log-dir <dir>`, `--tail-lines <n>`, `--show-tree`, `--show-output`, `--dir <dir>`,
+and positional glob patterns. Spec options use the same names in kebab-case
+(`log-dir`, `tail-lines`, `show-tree`, `show-output`, `concurrency`, `dir`, `env`,
+`ui`). CLI > spec > default.
+
+Spec discovery, in order: `--spec` path, `./tasks.toml`, `$HOME/.config/cmdag/tasks.toml`,
+then up to 10 parent directories. A directory passed as `--spec` is invalid (exit 4);
+a missing spec exits 3.
+
+## Spec example
+
+```toml
+[options]
+ui = "plain"              # tui | plain; omitted = auto (plain when not a TTY or TERM=dumb)
+show-tree = false
+show-output = false
+concurrency = 0           # 0 = no limit
+log-dir = "/tmp/cmdag"
+tail-lines = 5
+dir = "${HOME}/projects"  # optional global cwd; task dir wins
+env = { SHELL = "/bin/sh" }  # process < global < task, per key
+
+[tasks.build]
+desc = "Build the project"
+cmd = ["cargo build", "cargo test"]
+alias = "b"
+dependencies = ["deps"]
+
+[tasks.deps]
+cmd = "cargo fetch"
+
+[tasks.deploy]
+condition = "test -d ${HOME}/.config"
+cmd = "echo deploying"
+env = { FOO = "bar", BAR = "${FOO}-baz" }
+dir = "~/.local/share/cmdag"
+```
+
+Multiple `cmd`/`condition` values must be arrays; repeated TOML keys are parse
+errors. All task fields are optional; an empty task is valid (flow control).
+
+Names/aliases are globally unique, may not shadow a task name, may not contain
+glob metacharacters or control characters, and are capped at 128 characters.
+
+## Behavior
+
+- Selection: patterns are OR'd, match names and aliases, close over dependencies,
+  dedupe tasks, and order deterministically (topsort, ties by name). No match exits 2.
+- Execution: conditions run before commands, in order, stopping at the first
+  non-zero; a failed condition or dependency skips the task and its dependents
+  while independent branches continue; commands stop at the first failure.
+- Shell: the effective `SHELL` (process < global < task, default `/bin/sh`) runs
+  `<shell> -c <text>`. Commands/conditions inherit the task env and dir.
+- Env expansion: `${NAME}` and `${NAME:-default}`; defaults apply only when unset,
+  empty-but-set is kept, unset without default is empty. Expansion is not shell
+  evaluation. Order: process → global env → global dir → task env → task dir.
+- Logs: written under `--log-dir`; the last `--tail-lines` lines feed the summary.
+  Plain mode prints a summary of the resolved graph (failed omitted, skipped
+  included) followed by fail blocks in topsort order. Truncated output is labelled
+  `Output (truncated):`.
+- Signals: the first SIGINT kills running process groups, stops new work, skips
+  pending tasks, prints the summary and exits 1; a second SIGINT exits 130 with
+  the summary.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | success, listing, `--help`, `--version` |
+| 1 | a task failed or a single interrupt |
+| 2 | no tasks selected |
+| 3 | spec not found |
+| 4 | invalid CLI/spec/unknown keys/cycles/unknown deps, or TUI started without a TTY |
+| 130 | second interrupt |
+
+## TUI
+
+Use `--ui tui` (or let it auto-select on a TTY). `T` toggles the tree/completed
+commands, `O` toggles output blocks, arrows/`j`/`k`/PageUp/PageDown/Home/End
+scroll, and `g` returns to the live entry. The default view is minimal (task line
++ running command); tree view shows completed commands for running and finished
+tasks. The plain summary's non-tree fail block shows only the failing command;
+the tree summary includes completed commands. Conditions aren't rendered. Output
+is line-based; a partial line appears when it completes. Ctrl+C: the first press
+interrupts and exits 1 with a summary; a second exits 130. `--ui tui` without a
+TTY exits 4; non-TTY runs auto-select plain.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

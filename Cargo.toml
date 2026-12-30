@@ -1,0 +1,35 @@
+[package]
+name = "cmdag"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.101.0"
+description = "Run tasks from a predefined graph described in tasks.toml"
+license = "MIT"
+repository = "https://github.com/roboslone/cmdag"
+exclude = [".devcontainer"]
+
+[[bin]]
+name = "cmdag"
+path = "src/main.rs"
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+sha1 = "0.10"
+toml = { version = "0.8", features = ["preserve_order"] }
+uuid = { version = "1", features = ["v7"] }
+chrono = "0.4"
+ctrlc = "3"
+libc = "0.2"
+crossterm = "0.28"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+pty = "0.2"
+vt100 = "0.16"
+
+[profile.release]
+strip = true
+lto = "thin"

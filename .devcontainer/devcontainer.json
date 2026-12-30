@@ -1,0 +1,19 @@
+{
+  "name": "cmdag",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+  "mounts": [
+    "source=${localEnv:HOME}/.cargo/credentials.toml,target=/usr/local/cargo/credentials.toml,type=bind,readonly"
+  ],
+  "postCreateCommand": "cargo --version && rustc --version",
+  "customizations": {
+    "vscode": {
+      "extensions": ["rust-lang.rust-analyzer"]
+    }
+  },
+  "remoteUser": "root"
+}
