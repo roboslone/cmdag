@@ -23,6 +23,10 @@ use crate::exec::{
 use crate::spec::Spec;
 use crate::summary;
 
+/// ~30 fps cap for animation/redraw. Rows are diffed, so the cap is about
+/// animation smoothness; the full clear happens only on the first frame/resize.
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+
 const GREEN: &str = "32";
 const YELLOW: &str = "33";
 const RED: &str = "31";
@@ -313,6 +317,28 @@ fn live_line_index(lines: &[String], current: &IndexMap<String, LiveCommand>) ->
     lines.iter().rposition(|line| line.contains(&label))
 }
 
+struct DrawPlan {
+    full: bool,
+    updates: Vec<(usize, String)>,
+    clears: Vec<usize>,
+}
+
+fn plan_draw(previous: &[String], current: &[String], force_full: bool) -> DrawPlan {
+    let full = force_full || previous.is_empty();
+    let updates = current
+        .iter()
+        .enumerate()
+        .filter(|(idx, line)| previous.get(*idx) != Some(line))
+        .map(|(idx, line)| (idx, line.clone()))
+        .collect();
+    let clears = (current.len()..previous.len()).collect();
+    DrawPlan {
+        full,
+        updates,
+        clears,
+    }
+}
+
 /// Run the TUI until the engine finishes, then print the colored summary.
 /// Returns the process exit code (4 if not attached to a TTY).
 pub fn run_tui(
@@ -351,6 +377,8 @@ pub fn run_tui(
     let mut offset = 0usize;
     let mut follow = true;
     let mut spinner_frame = 0usize;
+    let mut last_visible: Vec<String> = Vec::new();
+    let mut full_redraw = true;
     let exit_code: i32 = loop {
         let (results, current) = engine.snapshot_live();
         let (cols, rows) = size().unwrap_or((80, 24));
@@ -378,20 +406,46 @@ pub fn run_tui(
         }
         let end = (offset + height).min(lines.len());
 
+        let visible: Vec<String> = lines[offset..end]
+            .iter()
+            .map(|line| fit_line(line, width))
+            .collect();
+        let plan = plan_draw(&last_visible, &visible, full_redraw);
         let drawn = (|| -> io::Result<()> {
-            execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
-            for (idx, line) in lines[offset..end].iter().enumerate() {
-                let row = idx;
-                execute!(
-                    stdout,
-                    MoveTo(0, u16::try_from(row).expect("row fits u16")),
-                    Clear(ClearType::UntilNewLine)
-                )?;
-                write!(stdout, "{}", fit_line(line, width))?;
+            if plan.full {
+                execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
+                for (idx, line) in visible.iter().enumerate() {
+                    execute!(
+                        stdout,
+                        MoveTo(0, u16::try_from(idx).expect("row fits u16")),
+                        Clear(ClearType::UntilNewLine)
+                    )?;
+                    write!(stdout, "{line}")?;
+                }
+            } else {
+                for (idx, line) in &plan.updates {
+                    execute!(
+                        stdout,
+                        MoveTo(0, u16::try_from(*idx).expect("row fits u16")),
+                        Clear(ClearType::UntilNewLine)
+                    )?;
+                    write!(stdout, "{line}")?;
+                }
+                for row in &plan.clears {
+                    execute!(
+                        stdout,
+                        MoveTo(0, u16::try_from(*row).expect("row fits u16")),
+                        Clear(ClearType::UntilNewLine)
+                    )?;
+                }
             }
             stdout.flush()
         })();
 
+        if drawn.is_ok() {
+            last_visible = visible;
+            full_redraw = false;
+        }
         if drawn.is_err() {
             break 1;
         }
@@ -402,7 +456,7 @@ pub fn run_tui(
 
         spinner_frame = spinner_frame.wrapping_add(1);
 
-        if event::poll(Duration::from_millis(50)).unwrap_or(false) {
+        if event::poll(FRAME_INTERVAL).unwrap_or(false) {
             match event::read() {
                 Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
                     KeyCode::Char('c')
@@ -445,7 +499,7 @@ pub fn run_tui(
                     }
                     _ => {}
                 },
-                Ok(Event::Resize(_, _)) => {}
+                Ok(Event::Resize(_, _)) => full_redraw = true,
                 _ => {}
             }
         }
@@ -639,6 +693,32 @@ mod tests {
         assert!(frames[0].contains("[⠋]"), "frame 0: {}", frames[0]);
         assert!(frames[1].contains("[⠙]"), "frame 1: {}", frames[1]);
         assert_ne!(frames[0], frames[1]);
+    }
+
+    #[test]
+    fn draw_plan_updates_only_changed_rows_and_clears_leftovers() {
+        let previous = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let current = vec![
+            "a".to_string(),
+            "B".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ];
+        let plan = plan_draw(&previous, &current, false);
+        assert!(!plan.full);
+        assert_eq!(
+            plan.updates,
+            vec![(1, "B".to_string()), (3, "d".to_string())]
+        );
+        assert!(plan.clears.is_empty());
+
+        let shorter = plan_draw(&previous, &previous[..2], false);
+        assert!(!shorter.full);
+        assert!(shorter.updates.is_empty());
+        assert_eq!(shorter.clears, vec![2]);
+
+        let forced = plan_draw(&previous, &previous, true);
+        assert!(forced.full);
     }
 
     #[test]
