@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 pub const SPEC_FILE_NAME: &str = "tasks.toml";
 pub const CONFIG_DIR: &str = ".config/cmdag";
+pub const DOTFILES_CONFIG_DIR: &str = ".config/dotfiles/cmdag";
 
 #[derive(Debug, Clone)]
 pub enum ResolveError {
@@ -153,6 +154,7 @@ pub fn resolve(
 
     if let Some(home) = home {
         candidates.push(home.join(CONFIG_DIR).join(SPEC_FILE_NAME));
+        candidates.push(home.join(DOTFILES_CONFIG_DIR).join(SPEC_FILE_NAME));
     }
 
     // Upward search from the current dir, max 10 hops (cwd itself is hop 0, already checked).
@@ -171,7 +173,7 @@ pub fn resolve(
     }
 
     Err(ResolveError::NotFound(
-        "searched current dir, $HOME/.config/cmdag, and up to 10 parent dirs for tasks.toml"
+        "searched current dir, $HOME/.config/cmdag, $HOME/.config/dotfiles/cmdag, and up to 10 parent dirs for tasks.toml"
             .to_string(),
     ))
 }

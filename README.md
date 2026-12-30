@@ -40,8 +40,8 @@ and positional glob patterns. Spec options use the same names in kebab-case
 `ui`). CLI > spec > default.
 
 Spec discovery, in order: `--spec` path, `./tasks.toml`, `$HOME/.config/cmdag/tasks.toml`,
-then up to 10 parent directories. A directory passed as `--spec` is invalid (exit 4);
-a missing spec exits 3.
+`$HOME/.config/dotfiles/cmdag/tasks.toml`, then up to 10 parent directories. A
+directory passed as `--spec` is invalid (exit 4); a missing spec exits 3.
 
 ## Spec example
 

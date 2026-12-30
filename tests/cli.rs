@@ -35,7 +35,7 @@ fn version_exits_zero() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "cmdag 0.1.0"
+        "cmdag 0.1.1"
     );
 }
 
@@ -216,6 +216,31 @@ fn discovers_spec_in_home_config_dir() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("    from-home: home"), "stdout: {stdout}");
+}
+
+#[test]
+fn discovers_spec_in_dotfiles_config_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(home.join(".config/dotfiles/cmdag")).unwrap();
+    write_spec(
+        &home,
+        ".config/dotfiles/cmdag/tasks.toml",
+        "[tasks.from-dotfiles]\ndesc = \"dotfiles\"\n",
+    );
+
+    let output = bin()
+        .current_dir(dir.path())
+        .env("HOME", &home)
+        .output()
+        .expect("run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("    from-dotfiles: dotfiles"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
