@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: cmdag-x86_64-unknown-linux-gnu.tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            archive: cmdag-aarch64-unknown-linux-gnu.tar.gz
+          - target: aarch64-apple-darwin
+            os: macos-14
+            archive: cmdag-aarch64-apple-darwin.tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-13
+            archive: cmdag-x86_64-apple-darwin.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Build in devcontainer (Linux x86_64)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          docker build -f .devcontainer/Dockerfile -t cmdag-dev .
+          docker run --rm \
+            -v "$PWD":/workspace \
+            -w /workspace \
+            cmdag-dev \
+            cargo build --release --target ${{ matrix.target }}
+
+      - name: Build natively
+        if: matrix.os != 'ubuntu-latest'
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          bin="target/${{ matrix.target }}/release/cmdag"
+          tar -C "$(dirname "$bin")" -czf "dist/${{ matrix.archive }}" "$(basename "$bin")"
+          cd dist && shasum -a 256 * > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/**/*

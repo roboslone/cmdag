@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build devcontainer image
+        run: docker build -f .devcontainer/Dockerfile -t cmdag-dev .
+
+      - name: Test in devcontainer
+        run: |
+          docker run --rm \
+            -v "$PWD":/workspace \
+            -w /workspace \
+            cmdag-dev \
+            bash -lc 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test'
