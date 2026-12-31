@@ -1,0 +1,12 @@
+//! Interactive TUI: live task graph, O/T toggles, scrolling, and a colored
+//! summary after execution. The engine runs silently in a worker thread; this
+//! module polls its snapshot and renders with ratatui.
+
+mod model;
+mod render;
+mod terminal;
+
+pub use terminal::run_tui;
+
+#[cfg(test)]
+mod tests;
