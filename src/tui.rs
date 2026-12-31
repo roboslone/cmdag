@@ -81,7 +81,7 @@ fn command_label(raw: &str) -> String {
 
 fn task_line(result: &TaskResult, spinner: Option<usize>, width: usize) -> String {
     let timer = match result.status {
-        TaskStatus::Pending => String::new(),
+        TaskStatus::Pending => format_duration(Duration::ZERO),
         _ => format_duration(result.duration()),
     };
     let base = format!(
@@ -722,6 +722,19 @@ mod tests {
     }
 
     #[test]
+    fn pending_tasks_always_show_a_timer() {
+        let mut results = IndexMap::new();
+        results.insert("p".to_string(), task("p", TaskStatus::Pending, vec![]));
+
+        let lines = build_lines(&["p".to_string()], &results, true, false, 80);
+        let line = lines
+            .iter()
+            .find(|line| line.contains("p"))
+            .expect("pending");
+        assert!(line.contains("0.0s"), "{line:?}");
+    }
+
+    #[test]
     fn tree_output_indent_is_four_spaces() {
         let mut results = IndexMap::new();
         results.insert(
@@ -796,7 +809,7 @@ mod tests {
         assert!(a.starts_with("[✔] a"), "task line: {a:?}");
         assert_eq!(visible_width(a), 80);
         assert!(
-            a.ends_with(&format!("{:>16}", "2s")),
+            a.ends_with(&format!("{:>16}", "2.0s")),
             "task timer not right-aligned: {a:?}"
         );
     }

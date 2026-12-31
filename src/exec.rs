@@ -655,12 +655,7 @@ fn millis() -> u128 {
 }
 
 pub fn format_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs_f64();
-    if seconds >= 1.0 && (seconds - seconds.round()).abs() < 0.05 {
-        format!("{seconds:.0}s")
-    } else {
-        format!("{seconds:.1}s")
-    }
+    format!("{:.1}s", duration.as_secs_f64())
 }
 
 fn sha1_hex(text: &str) -> String {
@@ -965,5 +960,18 @@ mod partial_publish_tests {
                 .get("run")
                 .map(|result| result.commands.len())
         );
+    }
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+
+    #[test]
+    fn format_duration_always_renders_one_decimal() {
+        assert_eq!(format_duration(Duration::ZERO), "0.0s");
+        assert_eq!(format_duration(Duration::from_secs(2)), "2.0s");
+        assert_eq!(format_duration(Duration::from_millis(1500)), "1.5s");
+        assert_eq!(format_duration(Duration::from_millis(12300)), "12.3s");
     }
 }
