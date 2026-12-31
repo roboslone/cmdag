@@ -148,6 +148,7 @@ fn build_summary(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
+    header: &str,
 ) -> Text<'static> {
     let task_width = order
         .iter()
@@ -168,6 +169,12 @@ fn build_summary(
     let width = task_width.max(max_command_width + 4);
     let command_width = width - 4;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    if !header.is_empty() {
+        lines.push(Line::from(Span::styled(
+            header.to_string(),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
 
     for name in order {
         let Some(result) = results.get(name) else {
@@ -322,9 +329,10 @@ pub fn print_summary(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
+    header: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let text = build_summary(order, results, show_tree);
+    let text = build_summary(order, results, show_tree, header);
     let ansi = render_text_ansi(text);
     out.write_all(ansi.as_bytes())
 }
@@ -404,7 +412,14 @@ mod tests {
         );
         let order = ["bad".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, true, &mut out).unwrap();
+        print_summary(
+            &order,
+            &results,
+            true,
+            "run-123 [0/1] /tmp/spec.toml",
+            &mut out,
+        )
+        .unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(text.contains("Output:"), "{text}");
@@ -416,6 +431,23 @@ mod tests {
             text.contains("\x1b[90mbad-output"),
             "output should be gray: {text}"
         );
+    }
+
+    #[test]
+    fn summary_starts_with_gray_header() {
+        let header = "run-123 [1/1] /tmp/spec.toml";
+        let mut results = IndexMap::new();
+        results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+        let order = ["ok".to_string()];
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+
+        assert!(
+            text.starts_with(&format!("\x1b[90m{header}\x1b[0m\n")),
+            "{text:?}"
+        );
+        assert!(!text.contains("run run-123"), "{text:?}");
     }
 
     #[test]
@@ -442,7 +474,14 @@ mod tests {
         );
         let order = ["a".to_string(), "bad".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, true, &mut out).unwrap();
+        print_summary(
+            &order,
+            &results,
+            true,
+            "run-123 [0/1] /tmp/spec.toml",
+            &mut out,
+        )
+        .unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(text.contains("\x1b[90m1.0s\x1b[0m"), "{text}");
@@ -504,7 +543,14 @@ mod tests {
         );
         let order = ["bad".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, true, &mut out).unwrap();
+        print_summary(
+            &order,
+            &results,
+            true,
+            "run-123 [0/1] /tmp/spec.toml",
+            &mut out,
+        )
+        .unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(!text.contains("Output:"), "unexpected output label: {text}");

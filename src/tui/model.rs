@@ -96,7 +96,8 @@ fn task_line(
         _ => format_duration(result.duration()),
     };
     let icon = paint(marker_color(result.status), &marker(result.status, spinner));
-    let base = match task_counter(result, completed) {
+    let counter = task_counter(result, completed).map(|counter| paint(DIM, &counter));
+    let base = match counter {
         Some(counter) => format!("{icon} {counter} {}", result.name),
         None => format!("{icon} {}", result.name),
     };
@@ -118,7 +119,7 @@ pub fn build_header(
         .filter(|result| matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped))
         .count();
     let total = results.len();
-    let mut header = format!("run {run_id} [{finished}/{total}]");
+    let mut header = format!("{run_id} [{finished}/{total}]");
     if visible_width(&header) > width {
         header = fit_line(&header, width);
     } else {

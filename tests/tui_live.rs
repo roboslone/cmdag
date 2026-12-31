@@ -456,6 +456,20 @@ fn tui_ctrl_c_interrupts_run_and_prints_summary() {
         "summary missing interrupted task:\n{}",
         dump(&session)
     );
+    let output = dump(&session);
+    let tail = output.rsplit("\x1b[?1049l").next().unwrap_or(&output);
+    assert!(
+        tail.contains("[0/1]"),
+        "summary header counter missing after TUI exit:\n{tail}"
+    );
+    assert!(
+        tail.contains(&spec.display().to_string()),
+        "summary header spec path missing after TUI exit:\n{tail}"
+    );
+    assert!(
+        !tail.contains("run "),
+        "summary header still prefixed with run:\n{tail}"
+    );
 }
 
 #[test]

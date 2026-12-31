@@ -239,8 +239,11 @@ pub fn run_tui(
     let _ = disable_raw_mode();
 
     let results = engine.snapshot();
+    let (cols, _) = size().unwrap_or((80, 24));
+    let width = usize::from(cols.max(1));
+    let header = build_header(&results, &run_id, &spec_path, width);
     let mut out = io::stdout();
-    let _ = summary::print_summary(order, &results, show_tree, &mut out);
+    let _ = summary::print_summary(order, &results, show_tree, &header, &mut out);
     let _ = out.flush();
 
     let _ = engine_handle.join();

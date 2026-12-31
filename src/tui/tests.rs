@@ -528,8 +528,8 @@ fn header_shows_run_id_counters_and_spec_path() {
 
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
     assert!(!header.contains('\x1b'), "{header:?}");
-    assert!(header.contains("run run-123"), "{header:?}");
-    assert!(header.contains("[2/4]"), "{header:?}");
+    assert!(header.contains("run-123 [2/4]"), "{header:?}");
+    assert!(!header.contains("run run-123"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
 }
 
@@ -545,9 +545,32 @@ fn header_omits_spec_path_when_it_does_not_fit() {
         !plain.contains("/tmp/a-much-longer-spec-path.toml"),
         "{plain:?}"
     );
-    assert!(plain.contains("run run-123"), "{plain:?}");
-    assert!(plain.contains("[1/1]"), "{plain:?}");
+    assert!(plain.contains("run-123 [1/1]"), "{plain:?}");
+    assert!(!plain.contains("run run-123"), "{plain:?}");
     assert!(plain.chars().count() <= 40, "{plain:?}");
+}
+
+#[test]
+fn running_task_counter_is_gray() {
+    let mut results = IndexMap::new();
+    results.insert(
+        "r".to_string(),
+        task(
+            "r",
+            TaskStatus::Running,
+            vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+        ),
+    );
+
+    let lines = build_lines(&["r".to_string()], &results, true, false, 80);
+    let line = lines
+        .iter()
+        .find(|line| line.contains("r"))
+        .expect("running task");
+    assert!(
+        line.contains("\x1b[90m[") && line.contains("]\x1b[0m"),
+        "{line:?}"
+    );
 }
 
 #[test]
