@@ -8,14 +8,18 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, size, Clear, ClearType, EnterAlternateScreen,
-    LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, size, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use indexmap::IndexMap;
+use ratatui::backend::CrosstermBackend;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::Paragraph;
+use ratatui::Terminal;
 
 use crate::exec::{
     self, format_duration, Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus,
@@ -359,14 +363,85 @@ fn fit_line(line: &str, width: usize) -> String {
     out
 }
 
-/// Pad a pre-colored line to the full width with trailing spaces so writing it
-/// overwrites the old row without a clear/blank flash.
-fn pad_to_width(line: &str, width: usize) -> String {
-    let pad = width.saturating_sub(visible_width(line));
-    if pad == 0 {
-        line.to_string()
-    } else {
-        format!("{line}{}", " ".repeat(pad))
+/// Convert SGR-colored text into ratatui spans, keeping the foreground colors
+/// the current renderer emits. Other escape sequences are dropped: ratatui
+/// draws cells, not escape sequences, so command output must be plain text or
+/// SGR color for parity.
+fn parse_ansi(line: &str) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut style = Style::default();
+    let mut text = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            if !text.is_empty() {
+                spans.push(Span::styled(text.clone(), style));
+                text.clear();
+            }
+            let mut j = i + 2;
+            let mut params = String::new();
+            while j < chars.len() && !('\u{40}'..='\u{7e}').contains(&chars[j]) {
+                params.push(chars[j]);
+                j += 1;
+            }
+            if j < chars.len() {
+                if chars[j] == 'm' {
+                    if params.is_empty() || params == "0" {
+                        style = Style::default();
+                    } else {
+                        for part in params.split(';') {
+                            let code: u32 = part.parse().unwrap_or(0);
+                            style = match code {
+                                0 => Style::default(),
+                                1 => style.add_modifier(Modifier::BOLD),
+                                2 => style.add_modifier(Modifier::DIM),
+                                3 => style.add_modifier(Modifier::ITALIC),
+                                4 => style.add_modifier(Modifier::UNDERLINED),
+                                30..=37 => style.fg(ansi_color(code - 30)),
+                                39 => style.fg(Color::Reset),
+                                90..=97 => style.fg(ansi_bright(code - 90)),
+                                _ => style,
+                            };
+                        }
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        text.push(chars[i]);
+        i += 1;
+    }
+    if !text.is_empty() {
+        spans.push(Span::styled(text, style));
+    }
+    spans
+}
+
+fn ansi_color(index: u32) -> Color {
+    match index {
+        0 => Color::Black,
+        1 => Color::Red,
+        2 => Color::Green,
+        3 => Color::Yellow,
+        4 => Color::Blue,
+        5 => Color::Magenta,
+        6 => Color::Cyan,
+        _ => Color::White,
+    }
+}
+
+fn ansi_bright(index: u32) -> Color {
+    match index {
+        0 => Color::DarkGray,
+        1 => Color::LightRed,
+        2 => Color::LightGreen,
+        3 => Color::LightYellow,
+        4 => Color::LightBlue,
+        5 => Color::LightMagenta,
+        6 => Color::LightCyan,
+        _ => Color::White,
     }
 }
 
@@ -375,34 +450,6 @@ fn live_line_index(lines: &[String], current: &IndexMap<String, LiveCommand>) ->
     let live = current.values().last()?;
     let label = command_label(&live.raw);
     lines.iter().rposition(|line| line.contains(&label))
-}
-
-struct DrawPlan {
-    full: bool,
-    updates: Vec<(usize, String)>,
-    clears: Vec<usize>,
-}
-
-/// A transient empty snapshot must not wipe the screen; keep the last frame.
-/// A forced full redraw (initial/resize) still wins.
-fn should_skip_empty_frame(previous: &[String], current: &[String], force_full: bool) -> bool {
-    !force_full && !previous.is_empty() && current.is_empty()
-}
-
-fn plan_draw(previous: &[String], current: &[String], force_full: bool) -> DrawPlan {
-    let full = force_full || previous.is_empty();
-    let updates = current
-        .iter()
-        .enumerate()
-        .filter(|(idx, line)| previous.get(*idx) != Some(line))
-        .map(|(idx, line)| (idx, line.clone()))
-        .collect();
-    let clears = (current.len()..previous.len()).collect();
-    DrawPlan {
-        full,
-        updates,
-        clears,
-    }
 }
 
 /// Poll for a second Ctrl+C while the engine is shutting down.
@@ -479,14 +526,21 @@ pub fn run_tui(
         let _ = execute!(stdout, LeaveAlternateScreen, Show);
         return 4;
     }
+    let mut terminal = match Terminal::new(CrosstermBackend::new(&mut stdout)) {
+        Ok(terminal) => terminal,
+        Err(_) => {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+            return 4;
+        }
+    };
 
     let mut show_tree = initial_show_tree;
     let mut show_output = initial_show_output;
     let mut offset = 0usize;
     let mut follow = true;
     let mut spinner_frame = 0usize;
-    let mut last_visible: Vec<String> = Vec::new();
-    let mut full_redraw = true;
+    let mut have_frame = false;
     let mut interrupt_requested = false;
     let exit_code: i32 = loop {
         let (results, current) = engine.snapshot_live();
@@ -519,47 +573,20 @@ pub fn run_tui(
             .iter()
             .map(|line| fit_line(line, width))
             .collect();
-        let skip_empty = should_skip_empty_frame(&last_visible, &visible, full_redraw);
-        let plan = if skip_empty {
-            None
-        } else {
-            Some(plan_draw(&last_visible, &visible, full_redraw))
-        };
-        let drawn = (|| -> io::Result<()> {
-            let Some(plan) = plan.as_ref() else {
-                return Ok(());
-            };
-            if plan.full {
-                execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
-                for (idx, line) in visible.iter().enumerate() {
-                    execute!(stdout, MoveTo(0, u16::try_from(idx).expect("row fits u16")))?;
-                    write!(stdout, "{}", pad_to_width(line, width))?;
-                }
-            } else {
-                for (idx, line) in &plan.updates {
-                    execute!(
-                        stdout,
-                        MoveTo(0, u16::try_from(*idx).expect("row fits u16"))
-                    )?;
-                    write!(stdout, "{}", pad_to_width(line, width))?;
-                }
-                for row in &plan.clears {
-                    execute!(
-                        stdout,
-                        MoveTo(0, u16::try_from(*row).expect("row fits u16"))
-                    )?;
-                    write!(stdout, "{}", " ".repeat(width))?;
-                }
+        if !visible.is_empty() || !have_frame {
+            let text: Text = visible
+                .iter()
+                .map(|line| Line::from(parse_ansi(line)))
+                .collect();
+            if terminal
+                .draw(|frame| {
+                    frame.render_widget(Paragraph::new(text), frame.area());
+                })
+                .is_err()
+            {
+                break 1;
             }
-            stdout.flush()
-        })();
-
-        if drawn.is_ok() && plan.is_some() {
-            last_visible = visible;
-            full_redraw = false;
-        }
-        if drawn.is_err() {
-            break 1;
+            have_frame = true;
         }
 
         if let Ok(code) = code_rx.try_recv() {
@@ -623,12 +650,13 @@ pub fn run_tui(
                     }
                     _ => {}
                 },
-                Ok(Event::Resize(_, _)) => full_redraw = true,
+                Ok(Event::Resize(_, _)) => {}
                 _ => {}
             }
         }
     };
 
+    drop(terminal);
     let _ = execute!(stdout, LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
 
@@ -1159,42 +1187,6 @@ mod tests {
     }
 
     #[test]
-    fn draw_plan_updates_only_changed_rows_and_clears_leftovers() {
-        let previous = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let current = vec![
-            "a".to_string(),
-            "B".to_string(),
-            "c".to_string(),
-            "d".to_string(),
-        ];
-        let plan = plan_draw(&previous, &current, false);
-        assert!(!plan.full);
-        assert_eq!(
-            plan.updates,
-            vec![(1, "B".to_string()), (3, "d".to_string())]
-        );
-        assert!(plan.clears.is_empty());
-
-        let shorter = plan_draw(&previous, &previous[..2], false);
-        assert!(!shorter.full);
-        assert!(shorter.updates.is_empty());
-        assert_eq!(shorter.clears, vec![2]);
-
-        let forced = plan_draw(&previous, &previous, true);
-        assert!(forced.full);
-    }
-
-    #[test]
-    fn skips_transient_empty_frames_but_not_forced_redraws() {
-        let previous = vec!["row".to_string()];
-        let empty: Vec<String> = vec![];
-        assert!(should_skip_empty_frame(&previous, &empty, false));
-        assert!(!should_skip_empty_frame(&previous, &empty, true));
-        assert!(!should_skip_empty_frame(&[], &[], false));
-        assert!(!should_skip_empty_frame(&previous, &previous, false));
-    }
-
-    #[test]
     fn pending_tasks_always_show_a_timer() {
         let mut results = IndexMap::new();
         results.insert("p".to_string(), task("p", TaskStatus::Pending, vec![]));
@@ -1382,5 +1374,124 @@ mod tests {
             }
         }
         width
+    }
+
+    fn render_ratatui(lines: &[String], width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let text: ratatui::text::Text = lines
+            .iter()
+            .map(|line| ratatui::text::Line::from(parse_ansi(line)))
+            .collect();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(ratatui::widgets::Paragraph::new(text), frame.area());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            if y + 1 < height {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn assert_frame_matches(lines: &[String], width: usize) {
+        let height = 24u16;
+        let mut expected: Vec<String> = lines
+            .iter()
+            .take(height as usize)
+            .map(|line| {
+                let fitted = fit_line(&strip_ansi(line), width);
+                let pad = width - visible_width(&fitted);
+                format!("{fitted}{}", " ".repeat(pad))
+            })
+            .collect();
+        expected.resize(height as usize, " ".repeat(width));
+        let actual = render_ratatui(lines, width as u16, height);
+        assert_eq!(
+            actual,
+            expected.join("\n"),
+            "frame mismatch at width {width}"
+        );
+    }
+
+    #[test]
+    fn spike_ratatui_matches_current_frame_text() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "done".to_string(),
+            task(
+                "done",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo done", &["done-output"])],
+            ),
+        );
+        results.insert(
+            "work".to_string(),
+            task_full(
+                "work",
+                TaskStatus::Running,
+                &["echo first", "sleep 5"],
+                vec![command(0, "echo first", &["first-output"])],
+            ),
+        );
+        let mut current = IndexMap::new();
+        current.insert(
+            "work".to_string(),
+            crate::exec::LiveCommand::test_new("sleep 5", "sleep 5"),
+        );
+        let order = vec!["done".to_string(), "work".to_string()];
+
+        for &width in &[40usize, 80, 120] {
+            let lines = build_lines_with_current(&order, &results, &current, true, true, 0, width);
+            assert_frame_matches(&lines, width);
+        }
+    }
+
+    #[test]
+    fn spike_ratatui_matches_plain_failed_view() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![
+                    command(0, "echo good", &["good-output"]),
+                    command(1, "echo bad", &["bad-output"]),
+                ],
+            ),
+        );
+        let current = IndexMap::new();
+        let order = vec!["bad".to_string()];
+
+        for &width in &[40usize, 80, 120] {
+            let lines = build_lines_with_current(&order, &results, &current, false, true, 0, width);
+            assert_frame_matches(&lines, width);
+        }
+    }
+
+    #[test]
+    fn spike_ratatui_preserves_sgr_colors() {
+        use ratatui::backend::TestBackend;
+
+        let line = "\x1b[32mgreen\x1b[0m \x1b[91mbright\x1b[0m";
+        let backend = TestBackend::new(20, 1);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let text: Text = Text::from(Line::from(parse_ansi(line)));
+        terminal
+            .draw(|frame| {
+                frame.render_widget(Paragraph::new(text), frame.area());
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        assert_eq!(buffer[(0, 0)].fg, Color::Green);
+        assert_eq!(buffer[(6, 0)].fg, Color::LightRed);
     }
 }

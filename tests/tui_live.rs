@@ -18,6 +18,8 @@ struct TuiSession {
     master: Master,
     output: Arc<Mutex<Vec<u8>>>,
     reader: Option<thread::JoinHandle<()>>,
+    cols: u16,
+    rows: u16,
 }
 
 impl TuiSession {
@@ -112,6 +114,8 @@ impl TuiSession {
                     master,
                     output,
                     reader: Some(reader),
+                    cols,
+                    rows,
                 }
             }
         }
@@ -121,23 +125,29 @@ impl TuiSession {
         self.output.lock().unwrap().clone()
     }
 
-    fn contains(&self, needle: &[u8]) -> bool {
-        self.bytes()
-            .windows(needle.len())
-            .any(|window| window == needle)
-    }
-
     fn alive(&mut self) -> bool {
         let mut status = 0;
         let result = unsafe { libc::waitpid(self.child_pid, &mut status, libc::WNOHANG) };
         result == 0
     }
 
-    /// Wait until all needles appear while the child is still running.
+    /// Current screen contents, parsed from the captured PTY output.
+    fn screen(&self) -> String {
+        let mut parser = vt100::Parser::new(self.rows, self.cols, 0);
+        parser.process(&self.bytes());
+        parser.screen().contents()
+    }
+
+    /// Wait until all needles appear on the screen while the child is running.
     fn wait_for_live(&mut self, needles: &[&[u8]], timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
+        let needles: Vec<String> = needles
+            .iter()
+            .map(|needle| String::from_utf8_lossy(needle).into_owned())
+            .collect();
         loop {
-            if self.alive() && needles.iter().all(|needle| self.contains(needle)) {
+            let screen = self.screen();
+            if self.alive() && needles.iter().all(|needle| screen.contains(needle)) {
                 return true;
             }
             if !self.alive() || Instant::now() >= deadline {
