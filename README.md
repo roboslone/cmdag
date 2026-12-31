@@ -46,7 +46,7 @@ cmdag                                     # list tasks (exit 0)
 cmdag 'update:*'                          # run tasks matching a glob (or alias)
 cmdag --spec path/to/tasks.toml build test
 cmdag --ui plain --concurrency 4 --log-dir ./logs --tail-lines 20
-cmdag --show-tree 'failed:*'
+cmdag --ui tui --show-tree 'failed:*'
 ```
 
 Options: `--spec <path>`, `--ui plain|tui`, `--concurrency <n>` (0 = unlimited),
@@ -106,13 +106,14 @@ glob metacharacters or control characters, and are capped at 128 characters.
 - Env expansion: `${NAME}` and `${NAME:-default}`; defaults apply only when unset,
   empty-but-set is kept, unset without default is empty. Expansion is not shell
   evaluation. Order: process → global env → global dir → task env → task dir.
-- Logs: written under `--log-dir`; the last `--tail-lines` lines feed the summary.
-  Plain mode prints a summary of the resolved graph (failed omitted, skipped
-  included) followed by fail blocks in topsort order. Truncated output is labelled
-  `Output (truncated):`.
+- Logs: written under `--log-dir`; the last `--tail-lines` lines feed the TUI
+  summary and failure tails. Plain mode prints per-task/command system messages
+  (start/finish, durations, exit codes, log paths, failure tails, skips) and
+  exits with the task status; it does not print the summary. The summary is
+  TUI-only.
 - Signals: the first SIGINT kills running process groups, stops new work, skips
-  pending tasks, prints the summary and exits 1; a second SIGINT exits 130 with
-  the summary.
+  pending tasks, and exits 1 (TUI prints the summary; plain prints system
+  messages); a second SIGINT exits 130.
 
 ## Exit codes
 
@@ -136,12 +137,12 @@ include a completed-command counter for running and failed tasks (`[n/total]`,
 counting only successfully completed commands; the running command and any
 failed command are not counted, and conditions are not counted). Pending,
 skipped, and succeeded tasks omit the counter; zero-command tasks always omit
-it. The plain
-summary's non-tree fail block shows only the failing command; the tree summary
-includes completed commands. Conditions aren't rendered. Output is line-based; a
-partial line appears when it completes. Ctrl+C: the first press interrupts and
-exits 1 with a summary; a second exits 130. `--ui tui` without a TTY exits 4;
-non-TTY runs auto-select plain.
+it. The TUI summary's non-tree fail block shows only the failing command; the
+tree summary includes completed commands. Conditions aren't rendered. Output is
+line-based; a partial line appears when it completes. Ctrl+C: the first press
+interrupts and exits 1 (TUI prints the summary; plain prints system messages);
+a second exits 130. `--ui tui` without a TTY exits 4; non-TTY runs auto-select
+plain and do not print the summary.
 
 ## License
 

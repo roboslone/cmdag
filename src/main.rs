@@ -119,12 +119,6 @@ fn run() -> AppResult<i32> {
             exec::set_plain(true);
             let engine = exec::Engine::new(&spec, &order, execution);
             let code = engine.run();
-            let results = engine.snapshot();
-
-            let stdout = std::io::stdout();
-            let mut handle = stdout.lock();
-            summary::print_summary(&order, &results, options.show_tree, &mut handle)
-                .map_err(|err| AppError::invalid(format!("failed to write summary: {err}")))?;
 
             Ok(code)
         }

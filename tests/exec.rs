@@ -178,7 +178,7 @@ fn spawn_slow(harness: &Harness) -> std::process::Child {
 }
 
 #[test]
-fn runs_task_writes_log_and_summary() {
+fn runs_task_writes_logs_and_messages() {
     let harness = Harness::new(
         r#"
 [tasks.hello]
@@ -204,7 +204,6 @@ cmd = "echo hello"
         stdout.contains("completed successfully"),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("✔ hello"), "stdout: {stdout}");
 
     let log = find_log(&harness.logs(), "commands", 1);
     let content = read(&log);
@@ -266,16 +265,6 @@ cmd = "touch other-ran"
         stdout.contains("task \"other\": completed successfully"),
         "stdout: {stdout}"
     );
-    let minus = "\u{2013}";
-    assert!(
-        stdout.contains(&format!("{minus} cond")),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains(&format!("{minus} child")),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("✔ other"), "stdout: {stdout}");
 
     assert!(!harness.dir.path().join("cond-ran").exists());
     assert!(!harness.dir.path().join("child-ran").exists());
@@ -301,15 +290,10 @@ cmd = "echo fine"
     assert!(stdout.contains("command #1: failed in"), "stdout: {stdout}");
     assert!(stdout.contains("code: 3"), "stdout: {stdout}");
     assert!(stdout.contains("boom"), "stdout: {stdout}");
-    assert!(stdout.contains("✗ bad"), "stdout: {stdout}");
-    assert!(stdout.contains("✔ good"), "stdout: {stdout}");
     assert!(
-        stdout.contains("Command: echo boom >&2; exit 3"),
+        stdout.contains("task \"good\": completed successfully"),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("Code: 3"), "stdout: {stdout}");
-    assert!(stdout.contains("Log: "), "stdout: {stdout}");
-    assert!(stdout.contains("Output:"), "stdout: {stdout}");
 }
 
 #[test]
@@ -531,15 +515,10 @@ cmd = "printf 'bad\\377byte\\n'; exit 1"
         "command log: {command_log}"
     );
     assert!(command_log.contains("bad"), "command log: {command_log}");
-    assert!(
-        harness.stdout(&output).contains("Output:"),
-        "stdout: {}",
-        harness.stdout(&output)
-    );
 }
 
 #[test]
-fn tail_lines_controls_kept_lines_and_truncation_label() {
+fn tail_lines_controls_kept_lines() {
     let harness = Harness::new(
         r#"
 [tasks.talk]
@@ -554,74 +533,12 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&log), 20, "log: {}", read(&log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("Output (truncated):"), "stdout: {stdout}");
-    assert!(stdout.contains("        20"), "stdout: {stdout}");
-    assert!(stdout.contains("        18"), "stdout: {stdout}");
+    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
+    assert!(stdout.contains("    20"), "stdout: {stdout}");
     assert!(
-        !stdout.contains("        1\n"),
+        !stdout.contains("    1\n"),
         "should not include early lines: {stdout}"
     );
-}
-
-#[test]
-fn summary_tree_shows_commands_and_indented_fail_block() {
-    let harness = Harness::new(
-        r#"
-[tasks.t]
-cmd = ["echo one", "echo two; exit 1"]
-"#,
-    );
-
-    let output = harness.run(&["--show-tree", "true", "t"]);
-    assert_eq!(output.status.code(), Some(1));
-
-    let stdout = harness.stdout(&output);
-    assert!(stdout.contains("    ✔ echo one"), "stdout: {stdout}");
-    assert!(stdout.contains("    ✗"), "stdout: {stdout}");
-    assert!(stdout.contains("    Command:"), "stdout: {stdout}");
-    assert!(stdout.contains("    Code: 1"), "stdout: {stdout}");
-    assert!(
-        !stdout.contains("        Command:"),
-        "fail block details should be 4-space indented: {stdout}"
-    );
-    assert!(
-        !stdout.contains("        Code: 1"),
-        "fail block details should be 4-space indented: {stdout}"
-    );
-    assert!(
-        stdout.contains("        two"),
-        "fail block output should be 8-space indented: {stdout}"
-    );
-}
-
-#[test]
-fn summary_excludes_failed_tasks_and_lists_fail_blocks_in_toposorder() {
-    let harness = Harness::new(
-        r#"
-[tasks.aaa]
-cmd = "exit 1"
-
-[tasks.mmm]
-cmd = "exit 2"
-
-[tasks.zzz]
-cmd = "echo ok"
-"#,
-    );
-
-    let output = harness.run(&["--concurrency", "1", "*"]);
-    assert_eq!(output.status.code(), Some(1));
-
-    let stdout = harness.stdout(&output);
-    let zzz = stdout.find("✔ zzz").expect("zzz in summary");
-    let aaa = stdout.find("✗ aaa").expect("aaa fail block");
-    let mmm = stdout.find("✗ mmm").expect("mmm fail block");
-    assert!(
-        zzz < aaa,
-        "failed tasks must not appear in graph:\n{stdout}"
-    );
-    assert!(aaa < mmm, "fail blocks must be in topsort order:\n{stdout}");
-    assert!(stdout.contains("Code: 2"), "stdout: {stdout}");
 }
 
 #[test]
@@ -650,9 +567,7 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&log), 20, "log: {}", read(&log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("Output (truncated):"), "stdout: {stdout}");
-    assert!(stdout.contains("        20"), "stdout: {stdout}");
-    assert!(!stdout.contains("        18\n"), "stdout: {stdout}");
+    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
 }
 
 #[test]
@@ -724,11 +639,11 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&cli_log), 20, "cli log: {}", read(&cli_log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("Output (truncated):"), "stdout: {stdout}");
-    assert!(stdout.contains("        20"), "stdout: {stdout}");
-    assert!(stdout.contains("        19"), "stdout: {stdout}");
+    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
+    assert!(stdout.contains("    20"), "stdout: {stdout}");
+    assert!(stdout.contains("    19"), "stdout: {stdout}");
     assert!(
-        !stdout.contains("        18\n"),
+        !stdout.contains("    18\n"),
         "expected only last two lines: {stdout}"
     );
 }
@@ -810,7 +725,7 @@ fn exit_codes_for_success_failure_and_no_matches() {
 }
 
 #[test]
-fn first_sigint_exits_1_with_summary() {
+fn first_sigint_exits_1() {
     let harness = Harness::new(
         r#"
 [tasks.slow]
@@ -828,8 +743,10 @@ cmd = "touch started; sleep 30"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("✗ slow"), "stdout: {stdout}");
-    assert!(stdout.contains("interrupted"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("task \"slow\": interrupted"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
@@ -854,8 +771,8 @@ cmd = "sh -c 'trap \"\" INT; touch started; while true; do sleep 0.2; done'"
     }
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(130));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("✗ slow"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("second interrupt"), "stderr: {stderr}");
 }
 
 #[test]

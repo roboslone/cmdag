@@ -231,7 +231,7 @@ pub fn run_tui(
 
     let results = engine.snapshot();
     let mut out = io::stdout();
-    let _ = summary::print_summary_colored(order, &results, show_tree, &mut out);
+    let _ = summary::print_summary(order, &results, show_tree, &mut out);
     let _ = out.flush();
 
     let _ = engine_handle.join();

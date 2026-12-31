@@ -1,5 +1,5 @@
-//! Post-execution summary: the resolved graph (no outputs, no failures) plus
-//! fail blocks in topsort order.
+//! TUI-only post-execution summary: the resolved graph (no outputs, no
+//! failures) plus fail blocks in topsort order.
 
 use std::io::{self, Write};
 use std::time::Duration;
@@ -33,12 +33,8 @@ fn marker_color(status: TaskStatus) -> &'static str {
     }
 }
 
-fn paint(enabled: bool, color: &str, text: &str) -> String {
-    if enabled {
-        format!("\x1b[{color}m{text}\x1b[0m")
-    } else {
-        text.to_string()
-    }
+fn paint(color: &str, text: &str) -> String {
+    format!("\x1b[{color}m{text}\x1b[0m")
 }
 
 fn command_label(raw: &str) -> String {
@@ -58,23 +54,13 @@ pub fn print_summary(
     show_tree: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    print_summary_impl(order, results, show_tree, false, out)
-}
-
-pub fn print_summary_colored(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    show_tree: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    print_summary_impl(order, results, show_tree, true, out)
+    print_summary_impl(order, results, show_tree, out)
 }
 
 fn print_summary_impl(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
-    color: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let task_width = order
@@ -97,11 +83,7 @@ fn print_summary_impl(
     let command_width = width - 4;
     let timer = |duration: Duration| -> String {
         let text = format_duration(duration);
-        if color {
-            paint(color, "90", &text)
-        } else {
-            text
-        }
+        paint("90", &text)
     };
 
     for name in order {
@@ -111,11 +93,7 @@ fn print_summary_impl(
         if result.status == TaskStatus::Failed {
             continue;
         }
-        let marker = if color {
-            paint(color, marker_color(result.status), marker(result.status))
-        } else {
-            marker(result.status).to_string()
-        };
+        let marker = paint(marker_color(result.status), marker(result.status));
         writeln!(
             out,
             "{} {:<width$} {}",
@@ -126,15 +104,8 @@ fn print_summary_impl(
         if show_tree {
             for command in &result.commands {
                 let command_marker = if command.code == 0 { "✔" } else { "✗" };
-                let command_marker = if color {
-                    paint(
-                        color,
-                        if command.code == 0 { "32" } else { "31" },
-                        command_marker,
-                    )
-                } else {
-                    command_marker.to_string()
-                };
+                let command_marker =
+                    paint(if command.code == 0 { "32" } else { "31" }, command_marker);
                 writeln!(
                     out,
                     "    {} {:<command_width$} {}",
@@ -160,11 +131,7 @@ fn print_summary_impl(
 
     for result in failed {
         if show_tree {
-            let title = if color {
-                paint(color, "31", "✗")
-            } else {
-                "✗".to_string()
-            };
+            let title = paint("31", "✗");
             writeln!(
                 out,
                 "{} {:<width$} {}",
@@ -174,15 +141,8 @@ fn print_summary_impl(
             )?;
             for command in &result.commands {
                 let command_marker = if command.code == 0 { "✔" } else { "✗" };
-                let command_marker = if color {
-                    paint(
-                        color,
-                        if command.code == 0 { "32" } else { "31" },
-                        command_marker,
-                    )
-                } else {
-                    command_marker.to_string()
-                };
+                let command_marker =
+                    paint(if command.code == 0 { "32" } else { "31" }, command_marker);
                 writeln!(
                     out,
                     "    {} {:<command_width$} {}",
@@ -192,16 +152,12 @@ fn print_summary_impl(
                 )?;
             }
             if let Some(failed_command) = result.commands.iter().find(|command| command.code != 0) {
-                print_fail_block(out, failed_command, 4, color)?;
+                print_fail_block(out, failed_command, 4)?;
             }
         } else if let Some(failed_command) =
             result.commands.iter().find(|command| command.code != 0)
         {
-            let title = if color {
-                paint(color, "31", "✗")
-            } else {
-                "✗".to_string()
-            };
+            let title = paint("31", "✗");
             writeln!(
                 out,
                 "{} {:<width$} {}",
@@ -212,7 +168,7 @@ fn print_summary_impl(
             writeln!(out, "    Command: {}", failed_command.raw)?;
             writeln!(out, "    Code: {}", failed_command.code)?;
             writeln!(out, "    Log: {}", failed_command.log.display())?;
-            print_output(out, failed_command, 4, color)?;
+            print_output(out, failed_command, 4)?;
         }
     }
 
@@ -223,21 +179,15 @@ fn print_fail_block(
     out: &mut impl Write,
     command: &CommandResult,
     indent: usize,
-    color: bool,
 ) -> io::Result<()> {
     let pad = " ".repeat(indent);
     writeln!(out, "{pad}Command: {}", command.raw)?;
     writeln!(out, "{pad}Code: {}", command.code)?;
     writeln!(out, "{pad}Log: {}", command.log.display())?;
-    print_output(out, command, indent, color)
+    print_output(out, command, indent)
 }
 
-fn print_output(
-    out: &mut impl Write,
-    command: &CommandResult,
-    indent: usize,
-    color: bool,
-) -> io::Result<()> {
+fn print_output(out: &mut impl Write, command: &CommandResult, indent: usize) -> io::Result<()> {
     if command.tail.is_empty() {
         return Ok(());
     }
@@ -248,11 +198,7 @@ fn print_output(
     };
     writeln!(out, "{}{}", " ".repeat(indent), label)?;
     for line in &command.tail {
-        let line = if color {
-            paint(color, "90", line)
-        } else {
-            line.clone()
-        };
+        let line = paint("90", line);
         writeln!(out, "{}{}", " ".repeat(indent + 4), line)?;
     }
     Ok(())
@@ -333,7 +279,7 @@ mod tests {
         );
         let order = ["bad".to_string()];
         let mut out = Vec::new();
-        print_summary_colored(&order, &results, true, &mut out).unwrap();
+        print_summary(&order, &results, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(text.contains("Output:"), "{text}");
@@ -371,7 +317,7 @@ mod tests {
         );
         let order = ["a".to_string(), "bad".to_string()];
         let mut out = Vec::new();
-        print_summary_colored(&order, &results, true, &mut out).unwrap();
+        print_summary(&order, &results, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(text.contains("\x1b[90m1.0s\x1b[0m"), "{text}");
@@ -433,7 +379,7 @@ mod tests {
         );
         let order = ["bad".to_string()];
         let mut out = Vec::new();
-        print_summary_colored(&order, &results, true, &mut out).unwrap();
+        print_summary(&order, &results, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(!text.contains("Output:"), "unexpected output label: {text}");
