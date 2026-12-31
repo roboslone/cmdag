@@ -1,6 +1,6 @@
 [package]
 name = "cmdag"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.101.0"
 description = "Run tasks from a predefined graph described in tasks.toml"
@@ -11,6 +11,12 @@ exclude = [".devcontainer"]
 [[bin]]
 name = "cmdag"
 path = "src/main.rs"
+
+# cargo-binstall: fetch the matching prebuilt release archive instead of compiling.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.tar.gz"
+bin-dir = "{ bin }"
+pkg-fmt = "tgz"
 
 [dependencies]
 indexmap = { version = "2", features = ["serde"] }

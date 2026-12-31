@@ -6,22 +6,32 @@ summary. Single Rust binary, Unix/macOS only.
 
 ## Install
 
-From a checkout or before publishing:
+Prebuilt binaries are published with GitHub releases. Install with
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads
+the matching binary instead of compiling:
 
 ```sh
+cargo install cargo-binstall --locked   # one-time; or use its standalone installer
+cargo binstall cmdag
+cmdag --version
+```
+
+If no prebuilt asset exists for your target, cargo-binstall falls back to
+compiling from source. Manual downloads are available in the
+[releases page](https://github.com/roboslone/cmdag/releases).
+
+You can also build/install from source:
+
+```sh
+cargo install --locked cmdag
+# or, from a checkout:
 cargo install --path .
 # or, using the repository directly:
 cargo install --git https://github.com/roboslone/cmdag
 ```
 
-Once published to crates.io:
-
-```sh
-cargo install cmdag
-cmdag --version
-```
-
-Prebuilt binaries are not published yet. Unix/macOS only; Windows unsupported.
+Prebuilt binaries cover Linux x86_64/aarch64 and macOS arm64/x86_64.
+Unix/macOS only; Windows unsupported.
 
 ## Usage
 

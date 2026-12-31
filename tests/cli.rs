@@ -35,7 +35,7 @@ fn version_exits_zero() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        "cmdag 0.1.1"
+        format!("cmdag {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
