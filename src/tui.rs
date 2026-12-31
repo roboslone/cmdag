@@ -6,7 +6,7 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -405,6 +405,41 @@ fn plan_draw(previous: &[String], current: &[String], force_full: bool) -> DrawP
     }
 }
 
+/// Poll for a second Ctrl+C while the engine is shutting down.
+///
+/// `run_tui` exits as soon as the engine reports its code, which can be
+/// milliseconds after the first Ctrl+C. A second press in that window must
+/// still be counted, so re-raise SIGINT and report success while the window
+/// is open. Returns false when the window closes first.
+fn drain_second_interrupt(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        if event::poll(remaining.min(Duration::from_millis(50))).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(key))
+                    if key.kind == KeyEventKind::Press
+                        && key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                {
+                    // Re-raise so the engine's handler records the double
+                    // interrupt; the caller exits 130 regardless.
+                    unsafe {
+                        libc::kill(std::process::id() as i32, libc::SIGINT);
+                    }
+                    return true;
+                }
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
 /// Run the TUI until the engine finishes, then print the colored summary.
 /// Returns the process exit code (4 if not attached to a TTY).
 pub fn run_tui(
@@ -452,6 +487,7 @@ pub fn run_tui(
     let mut spinner_frame = 0usize;
     let mut last_visible: Vec<String> = Vec::new();
     let mut full_redraw = true;
+    let mut interrupt_requested = false;
     let exit_code: i32 = loop {
         let (results, current) = engine.snapshot_live();
         let (cols, rows) = size().unwrap_or((80, 24));
@@ -527,6 +563,15 @@ pub fn run_tui(
         }
 
         if let Ok(code) = code_rx.try_recv() {
+            if engine.double_interrupt() {
+                break 130;
+            }
+            // The engine can finish between the two presses. Keep the loop
+            // alive briefly so a second Ctrl+C that arrives during shutdown is
+            // counted instead of landing after the process has exited.
+            if interrupt_requested && drain_second_interrupt(Duration::from_millis(100)) {
+                break 130;
+            }
             break code;
         }
 
@@ -544,6 +589,7 @@ pub fn run_tui(
                         // Raw mode delivers Ctrl+C as a key, not SIGINT.
                         // Re-raise it so the existing interrupt handler and
                         // exit codes (1, then 130 on a second press) apply.
+                        interrupt_requested = true;
                         unsafe {
                             libc::kill(std::process::id() as i32, libc::SIGINT);
                         }
