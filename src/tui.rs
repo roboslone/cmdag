@@ -79,26 +79,42 @@ fn command_label(raw: &str) -> String {
     }
 }
 
-fn task_counter(result: &TaskResult, attempted: usize) -> Option<String> {
+/// Number of successfully completed commands. The running command and a failed
+/// command are not completed; pending/skipped tasks have no completed commands.
+fn completed_command_count(result: &TaskResult) -> usize {
+    let total = result.all_commands.len();
+    let completed = match result.status {
+        TaskStatus::Pending | TaskStatus::Skipped => 0,
+        TaskStatus::Running | TaskStatus::Succeeded => result.commands.len(),
+        TaskStatus::Failed => result
+            .commands
+            .iter()
+            .filter(|command| command.code == 0)
+            .count(),
+    };
+    completed.min(total)
+}
+
+fn task_counter(result: &TaskResult, completed: usize) -> Option<String> {
     let total = result.all_commands.len();
     if total == 0 {
         return None;
     }
-    Some(format!("[{}/{}]", attempted.min(total), total))
+    Some(format!("[{}/{}]", completed.min(total), total))
 }
 
 fn task_line(
     result: &TaskResult,
     spinner: Option<usize>,
     width: usize,
-    attempted: usize,
+    completed: usize,
 ) -> String {
     let timer = match result.status {
         TaskStatus::Pending => format_duration(Duration::ZERO),
         _ => format_duration(result.duration()),
     };
     let icon = paint(marker_color(result.status), &marker(result.status, spinner));
-    let base = match task_counter(result, attempted) {
+    let base = match task_counter(result, completed) {
         Some(counter) => format!("{icon} {counter} {}", result.name),
         None => format!("{icon} {}", result.name),
     };
@@ -220,30 +236,26 @@ fn render_lines(
         let live = current
             .and_then(|map| map.get(name))
             .filter(|_| result.status == TaskStatus::Running);
-        let attempted =
-            (result.commands.len() + usize::from(live.is_some())).min(result.all_commands.len());
+        let completed = completed_command_count(result);
         match result.status {
             TaskStatus::Skipped => {
-                lines.push(task_line(result, spinner, width, attempted));
+                lines.push(task_line(result, spinner, width, completed));
             }
             _ => {
-                lines.push(task_line(result, spinner, width, attempted));
+                lines.push(task_line(result, spinner, width, completed));
                 if show_tree {
                     let total = result.all_commands.len();
-                    let completed = result.commands.len().min(total);
-                    let live_index = live
-                        .as_ref()
-                        .filter(|_| completed < total)
-                        .map(|_| completed);
+                    let executed = result.commands.len().min(total);
+                    let live_index = live.as_ref().filter(|_| executed < total).map(|_| executed);
                     for (index, raw) in result.all_commands.iter().enumerate() {
-                        if index < completed {
+                        if index < executed {
                             let command = &result.commands[index];
                             lines.push(command_line(command, width));
-                            let is_last_completed = index + 1 == completed;
+                            let is_last_executed = index + 1 == executed;
                             let show_output = command.code != 0
                                 || (result.status == TaskStatus::Running
                                     && show_output
-                                    && is_last_completed);
+                                    && is_last_executed);
                             if show_output {
                                 lines.extend(output_lines(command, 4));
                             }
@@ -743,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_shows_pending_commands_and_live_counter() {
+    fn tree_shows_pending_commands_and_completed_counter() {
         let mut results = IndexMap::new();
         results.insert(
             "run".to_string(),
@@ -768,7 +780,7 @@ mod tests {
             .iter()
             .find(|line| line.contains("run"))
             .expect("task");
-        assert!(task.contains("[2/3] run"), "task: {task:?}");
+        assert!(task.contains("[1/3] run"), "task: {task:?}");
 
         let one = stripped
             .iter()
@@ -825,7 +837,7 @@ mod tests {
             .iter()
             .find(|line| line.contains("bad"))
             .expect("task");
-        assert!(task.contains("[2/3] bad"), "task: {task:?}");
+        assert!(task.contains("[1/3] bad"), "task: {task:?}");
         assert!(stripped
             .iter()
             .any(|line| line.starts_with("    ✔ echo one")));
@@ -845,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn counters_reflect_attempted_commands_and_skip_zero_command_tasks() {
+    fn counters_reflect_completed_commands_and_skip_zero_command_tasks() {
         let cases: Vec<(TaskStatus, &[&str], Vec<crate::exec::CommandResult>, &str)> = vec![
             (
                 TaskStatus::Succeeded,
@@ -869,7 +881,13 @@ mod tests {
                 TaskStatus::Failed,
                 &["echo one", "echo two"],
                 vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
-                "[2/2]",
+                "[1/2]",
+            ),
+            (
+                TaskStatus::Failed,
+                &["echo one", "echo two"],
+                vec![command(1, "echo one", &[])],
+                "[0/2]",
             ),
         ];
 

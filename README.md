@@ -132,13 +132,14 @@ commands, `O` toggles output blocks, arrows/`j`/`k`/PageUp/PageDown/Home/End
 scroll, and `g` returns to the live entry. The default view is minimal (task line
 + running command); tree view shows completed commands for running and finished
 tasks plus pending commands as dim `·` with a blank timer. TUI task titles
-include a command counter (`[n/total]`, counting started commands including the
-running one and failures; conditions are not counted), omitted for zero-command
-tasks. The plain summary's non-tree fail block shows only the failing command;
-the tree summary includes completed commands. Conditions aren't rendered. Output
-is line-based; a partial line appears when it completes. Ctrl+C: the first press
-interrupts and exits 1 with a summary; a second exits 130. `--ui tui` without a
-TTY exits 4; non-TTY runs auto-select plain.
+include a completed-command counter (`[n/total]`, counting only successfully
+completed commands; the running command and any failed command are not counted,
+and conditions are not counted), omitted for zero-command tasks. The plain
+summary's non-tree fail block shows only the failing command; the tree summary
+includes completed commands. Conditions aren't rendered. Output is line-based; a
+partial line appears when it completes. Ctrl+C: the first press interrupts and
+exits 1 with a summary; a second exits 130. `--ui tui` without a TTY exits 4;
+non-TTY runs auto-select plain.
 
 ## License
 
