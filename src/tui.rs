@@ -45,7 +45,7 @@ fn marker(status: TaskStatus, spinner: Option<usize>) -> String {
     match status {
         TaskStatus::Succeeded => "✔".to_string(),
         TaskStatus::Skipped => "\u{2013}".to_string(),
-        TaskStatus::Failed => "x".to_string(),
+        TaskStatus::Failed => "✗".to_string(),
         TaskStatus::Running => match spinner {
             Some(frame) => SPINNER[frame % SPINNER.len()].to_string(),
             None => "⣟".to_string(),
@@ -96,7 +96,7 @@ fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
     let (marker, color) = if command.code == 0 {
         ("✔", GREEN)
     } else {
-        ("x", RED)
+        ("✗", RED)
     };
     let label = command_label(&command.raw);
     let base = format!("    {} {}", paint(color, marker), label);

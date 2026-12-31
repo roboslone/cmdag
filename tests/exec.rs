@@ -301,7 +301,7 @@ cmd = "echo fine"
     assert!(stdout.contains("command #1: failed in"), "stdout: {stdout}");
     assert!(stdout.contains("code: 3"), "stdout: {stdout}");
     assert!(stdout.contains("boom"), "stdout: {stdout}");
-    assert!(stdout.contains("x bad"), "stdout: {stdout}");
+    assert!(stdout.contains("✗ bad"), "stdout: {stdout}");
     assert!(stdout.contains("✔ good"), "stdout: {stdout}");
     assert!(
         stdout.contains("Command: echo boom >&2; exit 3"),
@@ -577,7 +577,7 @@ cmd = ["echo one", "echo two; exit 1"]
 
     let stdout = harness.stdout(&output);
     assert!(stdout.contains("    ✔ echo one"), "stdout: {stdout}");
-    assert!(stdout.contains("    x"), "stdout: {stdout}");
+    assert!(stdout.contains("    ✗"), "stdout: {stdout}");
     assert!(stdout.contains("    Command:"), "stdout: {stdout}");
     assert!(stdout.contains("    Code: 1"), "stdout: {stdout}");
     assert!(
@@ -614,8 +614,8 @@ cmd = "echo ok"
 
     let stdout = harness.stdout(&output);
     let zzz = stdout.find("✔ zzz").expect("zzz in summary");
-    let aaa = stdout.find("x aaa").expect("aaa fail block");
-    let mmm = stdout.find("x mmm").expect("mmm fail block");
+    let aaa = stdout.find("✗ aaa").expect("aaa fail block");
+    let mmm = stdout.find("✗ mmm").expect("mmm fail block");
     assert!(
         zzz < aaa,
         "failed tasks must not appear in graph:\n{stdout}"
@@ -828,7 +828,7 @@ cmd = "touch started; sleep 30"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("x slow"), "stdout: {stdout}");
+    assert!(stdout.contains("✗ slow"), "stdout: {stdout}");
     assert!(stdout.contains("interrupted"), "stdout: {stdout}");
 }
 
@@ -855,7 +855,7 @@ cmd = "sh -c 'trap \"\" INT; touch started; while true; do sleep 0.2; done'"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(130));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("x slow"), "stdout: {stdout}");
+    assert!(stdout.contains("✗ slow"), "stdout: {stdout}");
 }
 
 #[test]
