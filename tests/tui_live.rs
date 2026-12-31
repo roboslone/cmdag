@@ -243,6 +243,36 @@ fn logs_contain(dir: &Path, needle: &str) -> bool {
 }
 
 #[test]
+fn tui_live_spinner_animates() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(&dir, "[tasks.slow]\ncmd = \"sleep 5\"\n");
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "slow");
+    assert!(
+        session.wait_for_live(&[b"slow"], Duration::from_secs(5)),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    let braille: Vec<char> = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars().collect();
+    let start = Instant::now();
+    let mut glyphs: Vec<char> = Vec::new();
+    while start.elapsed() < Duration::from_secs(2) {
+        let screen = session.screen();
+        for ch in screen.chars() {
+            if braille.contains(&ch) && !glyphs.contains(&ch) {
+                glyphs.push(ch);
+            }
+        }
+        if glyphs.len() > 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    session.send_bytes(b"\x03");
+    thread::sleep(Duration::from_millis(200));
+    assert!(glyphs.len() > 1, "spinner stayed on one frame: {glyphs:?}");
+}
+
+#[test]
 fn tui_live_tree_shows_running_command_and_partial_output() {
     let dir = TempDir::new().unwrap();
     let spec = write_spec(

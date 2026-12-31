@@ -171,9 +171,7 @@ pub fn run_tui(
             break code;
         }
 
-        if spinner_frame % 4 == 3 {
-            spinner_frame = spinner_frame.wrapping_add(1);
-        }
+        spinner_frame = spinner_frame.wrapping_add(1);
 
         if event::poll(FRAME_INTERVAL).unwrap_or(false) {
             match event::read() {
