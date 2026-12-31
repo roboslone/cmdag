@@ -6,9 +6,9 @@ summary. Single Rust binary, Unix/macOS only.
 
 ## Demo
 
-[![cmdag demo: parallel tasks with per-task timers](https://asciinema.org/a/1277563.svg)](https://asciinema.org/a/1277563)
+[![cmdag demo](docs/cmdag-demo.gif)](https://asciinema.org/a/1277563)
 
-Click the image to watch the full recording.
+[Watch the full recording on asciinema](https://asciinema.org/a/1277563)
 
 ## Install
 
