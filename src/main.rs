@@ -104,6 +104,7 @@ fn run() -> AppResult<i32> {
                 run_id: uuid::Uuid::now_v7().to_string(),
                 tail_lines: options.tail_lines,
                 concurrency: options.concurrency,
+                stdin_null: false,
             };
             if ui == options::UiMode::Tui {
                 return Ok(tui::run_tui(

@@ -410,7 +410,14 @@ pub fn run_tui(
 
     exec::set_plain(false);
 
-    let engine = Arc::new(Engine::new(spec, order, execution));
+    let engine = Arc::new(Engine::new(
+        spec,
+        order,
+        exec::ExecutionOptions {
+            stdin_null: true,
+            ..execution
+        },
+    ));
     let (code_tx, code_rx) = mpsc::channel::<i32>();
     let engine_handle = {
         let engine = Arc::clone(&engine);

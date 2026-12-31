@@ -206,6 +206,32 @@ fn dump(session: &TuiSession) -> String {
     String::from_utf8_lossy(&session.bytes()).replace("\r\n", "\n")
 }
 
+fn logs_contain(dir: &Path, needle: &str) -> bool {
+    fn walk(dir: &Path, needle: &str, found: &mut bool) {
+        if *found {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, needle, found);
+            } else if path.extension().is_some_and(|ext| ext == "log")
+                && fs::read_to_string(&path)
+                    .map(|text| text.contains(needle))
+                    .unwrap_or(false)
+            {
+                *found = true;
+            }
+        }
+    }
+    let mut found = false;
+    walk(dir, needle, &mut found);
+    found
+}
+
 #[test]
 fn tui_live_tree_shows_running_command_and_partial_output() {
     let dir = TempDir::new().unwrap();
@@ -238,6 +264,28 @@ fn tui_live_non_tree_shows_running_command_and_partial_output() {
         dump(&session)
     );
     assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
+#[test]
+fn tui_commands_do_not_inherit_the_terminal_stdin() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = false\n\n[tasks.read]\ncmd = \"read -r x; echo GOT:$x\"\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "read");
+
+    assert_eq!(
+        session.wait_exit(Duration::from_secs(5)),
+        Some(0),
+        "TUI should finish instead of blocking on inherited terminal stdin:\n{}",
+        dump(&session)
+    );
+    assert!(
+        logs_contain(&dir.path().join("logs"), "GOT:"),
+        "command should read EOF from /dev/null and print GOT:\n{}",
+        dump(&session)
+    );
 }
 
 #[test]

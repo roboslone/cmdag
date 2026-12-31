@@ -103,6 +103,10 @@ pub struct ExecutionOptions {
     pub run_id: String,
     pub tail_lines: usize,
     pub concurrency: usize,
+    /// When true, commands do not inherit the controlling terminal as stdin.
+    /// The TUI owns the terminal and runs commands in a background process
+    /// group; inheriting stdin lets them block or get SIGTTIN/SIGTTOU.
+    pub stdin_null: bool,
 }
 
 struct Inner {
@@ -872,6 +876,11 @@ fn run_shell_command_inner(
         .process_group(0)
         .env_clear()
         .envs(env.iter())
+        .stdin(if options.stdin_null {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn();
@@ -954,6 +963,7 @@ mod partial_publish_tests {
                 run_id: format!("partial-{}", std::process::id()),
                 tail_lines: 5,
                 concurrency: 0,
+                stdin_null: false,
             },
         ));
         let worker = {
