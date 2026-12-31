@@ -23,10 +23,10 @@ use crate::exec::{
 use crate::spec::Spec;
 use crate::summary;
 
-/// 10 fps loop for input/timer changes. The running marker is static (no
-/// per-frame spinner changes), and rows are written full-width with trailing
-/// spaces (no per-row clear) so slow/SSH terminals don't flash blank rows or
-/// flood the link.
+/// 10 fps loop for input/timer changes. The running marker animates at
+/// ~2.5 fps, and rows are written full-width with trailing spaces (no
+/// per-row clear) so slow/SSH terminals don't flash blank rows or flood the
+/// link.
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 
 const GREEN: &str = "32";
@@ -449,7 +449,7 @@ pub fn run_tui(
     let mut show_output = initial_show_output;
     let mut offset = 0usize;
     let mut follow = true;
-    let spinner_frame = 0usize;
+    let mut spinner_frame = 0usize;
     let mut last_visible: Vec<String> = Vec::new();
     let mut full_redraw = true;
     let exit_code: i32 = loop {
@@ -528,6 +528,10 @@ pub fn run_tui(
 
         if let Ok(code) = code_rx.try_recv() {
             break code;
+        }
+
+        if spinner_frame % 4 == 3 {
+            spinner_frame = spinner_frame.wrapping_add(1);
         }
 
         if event::poll(FRAME_INTERVAL).unwrap_or(false) {
