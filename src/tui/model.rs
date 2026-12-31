@@ -103,6 +103,35 @@ fn task_line(
     with_timer(&base, &timer, width)
 }
 
+/// Build the greyed-out header line: run id, finished-task counters, and the
+/// spec path when it fits the terminal width. Finished tasks are succeeded or
+/// skipped; running, failed, and pending tasks are not counted.
+pub fn build_header(
+    results: &IndexMap<String, TaskResult>,
+    run_id: &str,
+    spec_path: &str,
+    width: usize,
+) -> String {
+    let completed = results
+        .values()
+        .filter(|result| matches!(result.status, TaskStatus::Succeeded))
+        .count();
+    let skipped = results
+        .values()
+        .filter(|result| matches!(result.status, TaskStatus::Skipped))
+        .count();
+    let mut header = format!("run {run_id} · completed {completed} · skipped {skipped}");
+    if visible_width(&header) > width {
+        header = fit_line(&header, width);
+    } else {
+        let with_path = format!("{header} · {spec_path}");
+        if visible_width(&with_path) <= width {
+            header = with_path;
+        }
+    }
+    paint(DIM, &header)
+}
+
 fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
     let (marker, color) = if command.code == 0 {
         ("✔", GREEN)

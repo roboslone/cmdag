@@ -13,10 +13,11 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, size, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
-use super::model::{build_lines_with_current, fit_line, live_line_index};
+use super::model::{build_header, build_lines_with_current, fit_line, live_line_index};
 use super::render::to_text;
 use crate::exec::{self, Engine, ExecutionOptions};
 use crate::spec::Spec;
@@ -75,6 +76,9 @@ pub fn run_tui(
 
     exec::set_plain(false);
 
+    let run_id = execution.run_id.clone();
+    let spec_path = spec.path.display().to_string();
+
     let engine = Arc::new(Engine::new(
         spec,
         order,
@@ -112,7 +116,6 @@ pub fn run_tui(
     let mut offset = 0usize;
     let mut follow = true;
     let mut spinner_frame = 0usize;
-    let mut have_frame = false;
     let mut interrupt_requested = false;
     let exit_code: i32 = loop {
         let (results, current) = engine.snapshot_live();
@@ -128,34 +131,36 @@ pub fn run_tui(
             spinner_frame,
             width,
         );
+        let header = build_header(&results, &run_id, &spec_path, width);
+        let list_height = height.saturating_sub(1);
         if follow {
             if let Some(index) = live_line_index(&lines, &current) {
-                if index < offset || index + 1 > offset + height {
-                    offset = index.saturating_sub(height / 2);
+                if index < offset || index + 1 > offset + list_height {
+                    offset = index.saturating_sub(list_height / 2);
                 }
             }
         }
-        let max_offset = lines.len().saturating_sub(height);
+        let max_offset = lines.len().saturating_sub(list_height);
         if offset > max_offset {
             offset = max_offset;
         }
-        let end = (offset + height).min(lines.len());
+        let end = (offset + list_height).min(lines.len());
 
         let visible: Vec<String> = lines[offset..end]
             .iter()
             .map(|line| fit_line(line, width))
             .collect();
-        if !visible.is_empty() || !have_frame {
-            let text = to_text(&visible);
-            if terminal
-                .draw(|frame| {
-                    frame.render_widget(Paragraph::new(text), frame.area());
-                })
-                .is_err()
-            {
-                break 1;
-            }
-            have_frame = true;
+        let text = to_text(&visible);
+        if terminal
+            .draw(|frame| {
+                let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                    .split(frame.area());
+                frame.render_widget(Paragraph::new(header.as_str()), chunks[0]);
+                frame.render_widget(Paragraph::new(text), chunks[1]);
+            })
+            .is_err()
+        {
+            break 1;
         }
 
         if let Ok(code) = code_rx.try_recv() {

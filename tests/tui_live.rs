@@ -273,6 +273,23 @@ fn tui_live_spinner_animates() {
 }
 
 #[test]
+fn tui_live_header_shows_counters() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = false\nshow-output = false\n\n[tasks.fast]\ncmd = \"true\"\n\n[tasks.slow]\ndependencies = [\"fast\"]\ncmd = \"sleep 3\"\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "slow");
+    assert!(
+        session.wait_for_live(&[b"slow", b"completed 1"], Duration::from_secs(5)),
+        "header counters missing:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    thread::sleep(Duration::from_millis(200));
+}
+
+#[test]
 fn tui_live_tree_shows_running_command_and_partial_output() {
     let dir = TempDir::new().unwrap();
     let spec = write_spec(

@@ -9,7 +9,7 @@ use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
-use super::model::{build_lines, build_lines_with_current, fit_line, TIMER_WIDTH};
+use super::model::{build_header, build_lines, build_lines_with_current, fit_line, TIMER_WIDTH};
 use super::render::parse_ansi;
 use crate::exec::{LiveCommand, TaskResult, TaskStatus};
 
@@ -513,6 +513,46 @@ fn running_marker_animates_across_frames() {
     assert!(frames[0].contains("⠋"), "frame 0: {}", frames[0]);
     assert!(frames[1].contains("⠙"), "frame 1: {}", frames[1]);
     assert_ne!(frames[0], frames[1]);
+}
+
+#[test]
+fn header_shows_run_id_counters_and_spec_path() {
+    let mut results = IndexMap::new();
+    results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+    results.insert(
+        "skip".to_string(),
+        task("skip", TaskStatus::Skipped, vec![]),
+    );
+    results.insert("run".to_string(), task("run", TaskStatus::Running, vec![]));
+    results.insert("bad".to_string(), task("bad", TaskStatus::Failed, vec![]));
+
+    let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
+    assert!(header.starts_with("\x1b[90m"), "{header:?}");
+    assert!(header.ends_with("\x1b[0m"), "{header:?}");
+    assert!(header.contains("run run-123"), "{header:?}");
+    assert!(header.contains("completed 1"), "{header:?}");
+    assert!(header.contains("skipped 1"), "{header:?}");
+    assert!(header.contains("/tmp/spec.toml"), "{header:?}");
+}
+
+#[test]
+fn header_omits_spec_path_when_it_does_not_fit() {
+    let mut results = IndexMap::new();
+    results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+
+    let header = build_header(&results, "run-123", "/tmp/a-much-longer-spec-path.toml", 60);
+    let plain = header
+        .strip_prefix("\x1b[90m")
+        .and_then(|text| text.strip_suffix("\x1b[0m"))
+        .expect("greyed header");
+    assert!(
+        !plain.contains("/tmp/a-much-longer-spec-path.toml"),
+        "{plain:?}"
+    );
+    assert!(plain.contains("run run-123"), "{plain:?}");
+    assert!(plain.contains("completed 1"), "{plain:?}");
+    assert!(plain.contains("skipped 0"), "{plain:?}");
+    assert!(plain.chars().count() <= 60, "{plain:?}");
 }
 
 #[test]
