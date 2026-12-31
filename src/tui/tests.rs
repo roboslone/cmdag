@@ -11,7 +11,9 @@ use ratatui::Terminal;
 
 use super::model::{build_header, build_lines, build_lines_with_current, fit_line, TIMER_WIDTH};
 use super::render::parse_ansi;
-use crate::exec::{LiveCommand, TaskResult, TaskStatus};
+use crate::exec::{Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus};
+use crate::select::select;
+use crate::spec::{parse_spec, validate};
 
 fn command(code: i32, raw: &str, tail: &[&str]) -> crate::exec::CommandResult {
     crate::exec::CommandResult {
@@ -63,6 +65,80 @@ fn task_full(
         all_commands: all_commands.iter().map(|raw| (*raw).to_string()).collect(),
         commands,
     }
+}
+
+#[test]
+fn zinit_like_output_splits_on_carriage_return_and_is_gray_in_tui() {
+    let dir = std::env::temp_dir().join(format!(
+        "cmdag-zinit-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("zinit.sh");
+    std::fs::write(
+        &script,
+        r"#!/bin/sh
+printf '\033[32mok\033[0m step1\r\033[2Kstep2 \033[38;5;39mhappy\033[0m\n'
+false
+",
+    )
+    .unwrap();
+
+    let spec_path = dir.join("tasks.toml");
+    std::fs::write(
+        &spec_path,
+        format!("[tasks.zinit]\ncmd = [\"sh {}\"]\n", script.display()),
+    )
+    .unwrap();
+    let spec = parse_spec(&spec_path, &std::fs::read_to_string(&spec_path).unwrap()).unwrap();
+    validate(&spec).unwrap();
+    let order = select(&spec, &["zinit".to_string()]).unwrap();
+    let engine = Engine::new(
+        &spec,
+        &order,
+        ExecutionOptions {
+            log_dir: dir.join("logs"),
+            run_id: "zinit-test".to_string(),
+            tail_lines: 100,
+            concurrency: 1,
+            stdin_null: true,
+        },
+    );
+    assert_eq!(engine.run(), 1, "command should fail after printing");
+
+    let results = engine.snapshot();
+    let result = results.get("zinit").expect("zinit task");
+    let command = result.commands.first().expect("command");
+    assert!(
+        command.tail.iter().all(|line| !line.contains('\r')),
+        "tail should split on CR: {:#?}",
+        command.tail
+    );
+    assert!(
+        command.tail.iter().any(|line| line.contains("happy")),
+        "tail should contain happy: {:#?}",
+        command.tail
+    );
+
+    let lines = build_lines(&["zinit".to_string()], &results, true, true, 120);
+    let happy_line = lines
+        .iter()
+        .find(|line| line.contains("happy"))
+        .expect("happy output line");
+    let spans = parse_ansi(happy_line);
+    let happy = spans
+        .iter()
+        .find(|span| span.content.contains("happy"))
+        .expect("happy span");
+    assert_eq!(
+        happy.style.fg,
+        Some(Color::DarkGray),
+        "happy should be gray in TUI: {happy:?}"
+    );
 }
 
 #[test]

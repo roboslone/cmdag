@@ -157,7 +157,10 @@ fn output_lines(command: &crate::exec::CommandResult, indent: usize) -> Vec<Stri
     command
         .tail
         .iter()
-        .map(|line| format!("{}{}", " ".repeat(indent), paint(DIM, line)))
+        .map(|line| {
+            let plain = strip_ansi_escapes::strip_str(line);
+            format!("{}{}", " ".repeat(indent), paint(DIM, &plain))
+        })
         .collect()
 }
 
@@ -330,7 +333,10 @@ fn live_command_line(live: &LiveCommand, spinner: Option<usize>, width: usize) -
 
 fn live_output_lines(tail: &[String], indent: usize) -> Vec<String> {
     tail.iter()
-        .map(|line| format!("{}{}", " ".repeat(indent), paint(DIM, line)))
+        .map(|line| {
+            let plain = strip_ansi_escapes::strip_str(line);
+            format!("{}{}", " ".repeat(indent), paint(DIM, &plain))
+        })
         .collect()
 }
 

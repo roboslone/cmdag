@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -773,19 +773,38 @@ impl Logger {
 
 fn pump<R: Read + Send + 'static>(reader: R, stream: &'static str, logger: Arc<Logger>) {
     let mut reader = BufReader::new(reader);
-    let mut buffer = Vec::new();
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut pending_cr = false;
     loop {
-        buffer.clear();
-        match reader.read_until(b'\n', &mut buffer) {
+        let read = match reader.read(&mut chunk) {
             Ok(0) => break,
-            Ok(_) => {
-                if buffer.last() == Some(&b'\n') {
-                    buffer.pop();
-                }
-                logger.write(stream, &buffer);
-            }
+            Ok(read) => read,
             Err(_) => break,
+        };
+        for &byte in &chunk[..read] {
+            if pending_cr {
+                pending_cr = false;
+                if byte == b'\n' {
+                    continue;
+                }
+            }
+            match byte {
+                b'\n' => {
+                    logger.write(stream, &buffer);
+                    buffer.clear();
+                }
+                b'\r' => {
+                    logger.write(stream, &buffer);
+                    buffer.clear();
+                    pending_cr = true;
+                }
+                _ => buffer.push(byte),
+            }
         }
+    }
+    if !buffer.is_empty() {
+        logger.write(stream, &buffer);
     }
 }
 

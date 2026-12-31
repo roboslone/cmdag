@@ -59,22 +59,6 @@ fn gray(text: String) -> Span<'static> {
     Span::styled(text, Style::default().fg(Color::DarkGray))
 }
 
-/// Gray the text of a tail line while keeping explicit ANSI colors/modifiers
-/// from the command output. The indent stays outside the gray runs so it is
-/// not part of a colored span.
-fn gray_spans(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
-    spans
-        .into_iter()
-        .map(|span| {
-            let fg = match span.style.fg {
-                Some(Color::Reset) | None => Color::DarkGray,
-                Some(color) => color,
-            };
-            Span::styled(span.content, span.style.fg(fg))
-        })
-        .collect()
-}
-
 fn task_counter(result: &TaskResult) -> Option<String> {
     let total = result.all_commands.len();
     if total == 0
@@ -186,8 +170,9 @@ fn fail_block_lines(command: &CommandResult, indent: usize) -> Vec<Line<'static>
     if !command.tail.is_empty() {
         lines.push(Line::from(vec![Span::raw(format!("{pad}{label}"))]));
         for tail in &command.tail {
+            let plain = strip_ansi_escapes::strip_str(tail);
             let mut spans = vec![Span::raw(" ".repeat(indent + 4))];
-            spans.extend(gray_spans(parse_ansi(tail)));
+            spans.push(Span::styled(plain, Style::default().fg(Color::White)));
             lines.push(Line::from(spans));
         }
     }
@@ -480,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn fail_block_output_label_is_plain_and_output_is_gray() {
+    fn fail_block_output_label_is_plain_and_output_is_white() {
         let mut results = IndexMap::new();
         results.insert(
             "bad".to_string(),
@@ -508,8 +493,52 @@ mod tests {
             "label should not be gray: {text}"
         );
         assert!(
-            text.contains("\x1b[90mbad-output"),
-            "output should be gray: {text}"
+            text.contains("\x1b[37mbad-output"),
+            "output should be white: {text}"
+        );
+    }
+
+    #[test]
+    fn zinit_like_fail_block_output_is_white() {
+        let tail = [
+            "\x1b[32mok\x1b[0m step1",
+            "\x1b[2Kstep2 \x1b[38;5;39mhappy\x1b[0m",
+        ];
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![command(1, "printf zinit", &tail)],
+            ),
+        );
+        let order = ["bad".to_string()];
+        let mut out = Vec::new();
+        print_summary(
+            &order,
+            &results,
+            true,
+            "[0/1] run-123 /tmp/spec.toml",
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            !text.contains("\x1b[38;5;39m"),
+            "zinit color should be stripped: {text}"
+        );
+        let line = text
+            .lines()
+            .find(|line| line.contains("happy"))
+            .expect("happy output line");
+        assert!(
+            line.contains("\x1b[37m"),
+            "output line should be white: {line:?}"
+        );
+        assert!(
+            !line.contains("\x1b[90m"),
+            "output line should not be gray: {line:?}"
         );
     }
 
