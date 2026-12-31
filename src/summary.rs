@@ -17,6 +17,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::exec::{format_duration, CommandResult, TaskResult, TaskStatus};
 use crate::tui::render::parse_ansi;
 
+const SUMMARY_TIMER_WIDTH: usize = 16;
+
 /// The summary shares one timer column for task and command lines when the
 /// tree is shown. Command labels are truncated to 60 chars plus "...";
 /// commands carry a four-column indent/marker prefix relative to task lines,
@@ -73,7 +75,12 @@ fn gray_spans(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
         .collect()
 }
 
-fn task_line(result: &TaskResult, width: usize, failed_title: bool) -> Line<'static> {
+fn task_line(
+    result: &TaskResult,
+    name_pad_width: usize,
+    failed_title: bool,
+    timer_width: usize,
+) -> Line<'static> {
     let (marker, color) = if failed_title {
         ("✗", Color::Red)
     } else {
@@ -83,14 +90,21 @@ fn task_line(result: &TaskResult, width: usize, failed_title: bool) -> Line<'sta
         Span::styled(marker.to_string(), Style::default().fg(color)),
         Span::raw(" "),
     ];
-    let padded_name = format!("{:<width$}", result.name);
+    let padded_name = format!("{:<name_pad_width$}", result.name);
     spans.extend(parse_ansi(&padded_name));
     spans.push(Span::raw(" "));
-    spans.push(gray(format_duration(result.duration())));
+    let timer_text = format_duration(result.duration());
+    let timer_pad = " ".repeat(timer_width.saturating_sub(timer_text.chars().count()));
+    spans.push(Span::raw(timer_pad));
+    spans.push(gray(timer_text));
     Line::from(spans)
 }
 
-fn command_lines(result: &TaskResult, command_width: usize) -> Vec<Line<'static>> {
+fn command_lines(
+    result: &TaskResult,
+    command_pad_width: usize,
+    timer_width: usize,
+) -> Vec<Line<'static>> {
     result
         .commands
         .iter()
@@ -106,11 +120,14 @@ fn command_lines(result: &TaskResult, command_width: usize) -> Vec<Line<'static>
                 Span::raw(" "),
             ];
             spans.extend(parse_ansi(&format!(
-                "{:<command_width$}",
+                "{:<command_pad_width$}",
                 command_label(&command.raw)
             )));
             spans.push(Span::raw(" "));
-            spans.push(gray(format_duration(command.duration)));
+            let timer_text = format_duration(command.duration);
+            let timer_pad = " ".repeat(timer_width.saturating_sub(timer_text.chars().count()));
+            spans.push(Span::raw(timer_pad));
+            spans.push(gray(timer_text));
             Line::from(spans)
         })
         .collect()
@@ -166,8 +183,11 @@ fn build_summary(
     } else {
         0
     };
-    let width = task_width.max(max_command_width + 4);
-    let command_width = width - 4;
+    let content_width = task_width.max(max_command_width + 4) + 3 + SUMMARY_TIMER_WIDTH;
+    let summary_width = header.chars().count().max(content_width);
+    let head_width = summary_width - SUMMARY_TIMER_WIDTH;
+    let name_pad_width = head_width - 3;
+    let command_pad_width = head_width - 7;
     let mut lines: Vec<Line<'static>> = Vec::new();
     if !header.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -183,9 +203,18 @@ fn build_summary(
         if result.status == TaskStatus::Failed {
             continue;
         }
-        lines.push(task_line(result, width, false));
+        lines.push(task_line(
+            result,
+            name_pad_width,
+            false,
+            SUMMARY_TIMER_WIDTH,
+        ));
         if show_tree {
-            lines.extend(command_lines(result, command_width));
+            lines.extend(command_lines(
+                result,
+                command_pad_width,
+                SUMMARY_TIMER_WIDTH,
+            ));
         }
     }
 
@@ -198,9 +227,13 @@ fn build_summary(
     if !failed.is_empty() {
         lines.push(Line::default());
         for result in failed {
-            lines.push(task_line(result, width, true));
+            lines.push(task_line(result, name_pad_width, true, SUMMARY_TIMER_WIDTH));
             if show_tree {
-                lines.extend(command_lines(result, command_width));
+                lines.extend(command_lines(
+                    result,
+                    command_pad_width,
+                    SUMMARY_TIMER_WIDTH,
+                ));
                 if let Some(failed_command) =
                     result.commands.iter().find(|command| command.code != 0)
                 {
@@ -416,7 +449,7 @@ mod tests {
             &order,
             &results,
             true,
-            "run-123 [0/1] /tmp/spec.toml",
+            "[0/1] run-123 /tmp/spec.toml",
             &mut out,
         )
         .unwrap();
@@ -435,7 +468,7 @@ mod tests {
 
     #[test]
     fn summary_starts_with_gray_header() {
-        let header = "run-123 [1/1] /tmp/spec.toml";
+        let header = "[1/1] run-123 /tmp/spec.toml";
         let mut results = IndexMap::new();
         results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
         let order = ["ok".to_string()];
@@ -448,6 +481,33 @@ mod tests {
             "{text:?}"
         );
         assert!(!text.contains("run run-123"), "{text:?}");
+    }
+
+    #[test]
+    fn summary_timers_align_to_wide_header() {
+        let header = format!("[1/2] {}", "u".repeat(80));
+        let mut results = IndexMap::new();
+        results.insert(
+            "a".to_string(),
+            task("a", TaskStatus::Succeeded, vec![command(0, "echo", &[])]),
+        );
+        let order = ["a".to_string()];
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, &header, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+
+        let header_line = stripped.first().expect("header");
+        let timer_lines: Vec<&String> = stripped
+            .iter()
+            .filter(|line| timer_column(line).is_some())
+            .collect();
+        assert!(!timer_lines.is_empty(), "{stripped:#?}");
+        let width = header_line.chars().count();
+        assert!(
+            timer_lines.iter().all(|line| line.chars().count() == width),
+            "{stripped:#?}"
+        );
     }
 
     #[test]
@@ -478,7 +538,7 @@ mod tests {
             &order,
             &results,
             true,
-            "run-123 [0/1] /tmp/spec.toml",
+            "[0/1] run-123 /tmp/spec.toml",
             &mut out,
         )
         .unwrap();
@@ -488,15 +548,12 @@ mod tests {
         assert!(text.contains("\x1b[90m0.0s\x1b[0m"), "{text}");
 
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
-        let columns: Vec<usize> = stripped
+        let ends: Vec<usize> = stripped
             .iter()
-            .filter_map(|line| timer_column(line))
+            .filter_map(|line| timer_column(line).map(|_| line.trim_end().chars().count()))
             .collect();
-        assert!(columns.len() >= 5, "{stripped:#?}");
-        assert!(
-            columns.iter().all(|column| *column == columns[0]),
-            "{stripped:#?}"
-        );
+        assert!(ends.len() >= 5, "{stripped:#?}");
+        assert!(ends.iter().all(|end| *end == ends[0]), "{stripped:#?}");
 
         let truncated = format!("{}...", "x".repeat(60));
         assert!(
@@ -547,7 +604,7 @@ mod tests {
             &order,
             &results,
             true,
-            "run-123 [0/1] /tmp/spec.toml",
+            "[0/1] run-123 /tmp/spec.toml",
             &mut out,
         )
         .unwrap();

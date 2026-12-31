@@ -180,8 +180,8 @@ fn pending_and_skipped_commands_follow_status() {
         .find(|line| line.contains("skipped"))
         .expect("skipped task");
     assert!(
-        !skipped_task.contains('['),
-        "skipped task should not have a counter: {skipped_task:?}"
+        skipped_task.contains("[0/2] skipped"),
+        "skipped task should keep its counter: {skipped_task:?}"
     );
     assert!(!stripped
         .iter()
@@ -350,7 +350,7 @@ fn counters_reflect_completed_commands_and_zero_command_tasks() {
 }
 
 #[test]
-fn counters_only_for_running_and_failed() {
+fn counters_keep_slots_for_finished_and_failed() {
     let mut results = IndexMap::new();
     results.insert(
         "ok".to_string(),
@@ -405,16 +405,34 @@ fn counters_only_for_running_and_failed() {
     let lines = build_lines(&order, &results, true, false, 80);
     let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
 
-    for name in ["ok", "pending", "skipped"] {
+    for name in ["ok", "skipped"] {
         let task = stripped
             .iter()
             .find(|line| line.contains(name))
             .expect("task");
-        assert!(
-            !task.contains('['),
-            "{name} should not have a counter: {task:?}"
-        );
+        assert!(task.contains('['), "{name} should have a counter: {task:?}");
     }
+
+    let pending = stripped
+        .iter()
+        .find(|line| line.contains("pending"))
+        .expect("pending task");
+    assert!(
+        !pending.contains('['),
+        "pending task should not have a counter: {pending:?}"
+    );
+
+    let ok = stripped
+        .iter()
+        .find(|line| line.contains("ok"))
+        .expect("ok task");
+    assert!(ok.contains("[2/2] ok"), "ok: {ok:?}");
+
+    let skipped = stripped
+        .iter()
+        .find(|line| line.contains("skipped"))
+        .expect("skipped task");
+    assert!(skipped.contains("[0/2] skipped"), "skipped: {skipped:?}");
 
     let run = stripped
         .iter()
@@ -528,7 +546,7 @@ fn header_shows_run_id_counters_and_spec_path() {
 
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
     assert!(!header.contains('\x1b'), "{header:?}");
-    assert!(header.contains("run-123 [2/4]"), "{header:?}");
+    assert!(header.contains("[2/4] run-123"), "{header:?}");
     assert!(!header.contains("run run-123"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
 }
@@ -545,7 +563,7 @@ fn header_omits_spec_path_when_it_does_not_fit() {
         !plain.contains("/tmp/a-much-longer-spec-path.toml"),
         "{plain:?}"
     );
-    assert!(plain.contains("run-123 [1/1]"), "{plain:?}");
+    assert!(plain.contains("[1/1] run-123"), "{plain:?}");
     assert!(!plain.contains("run run-123"), "{plain:?}");
     assert!(plain.chars().count() <= 40, "{plain:?}");
 }
@@ -609,7 +627,7 @@ fn tree_output_indent_is_four_spaces() {
 }
 
 #[test]
-fn tree_layout_uses_four_spaces_and_no_padded_columns() {
+fn tree_layout_uses_four_spaces_and_right_aligned_timers() {
     let mut results = IndexMap::new();
     results.insert(
         "a".to_string(),
@@ -656,9 +674,9 @@ fn tree_layout_uses_four_spaces_and_no_padded_columns() {
 
     let a = stripped
         .iter()
-        .find(|line| line.starts_with("✔ a"))
+        .find(|line| line.starts_with("✔") && line.contains(" a "))
         .expect("task a");
-    assert!(a.starts_with("✔ a"), "task line: {a:?}");
+    assert!(a.contains("[2/2] a"), "task line: {a:?}");
     assert_eq!(visible_width(a), 80);
     assert!(
         a.ends_with(&format!("{:>16}", "2.0s")),

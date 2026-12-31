@@ -75,11 +75,16 @@ fn completed_command_count(result: &TaskResult) -> usize {
     completed.min(total)
 }
 
-/// Counters are only shown for running/failed tasks; pending, skipped, and
-/// succeeded tasks omit them.
+/// Counters are reserved for finished/failed/running tasks so the counter
+/// column stays put when a task transitions; pending tasks have no counter.
 fn task_counter(result: &TaskResult, completed: usize) -> Option<String> {
     let total = result.all_commands.len();
-    if total == 0 || !matches!(result.status, TaskStatus::Running | TaskStatus::Failed) {
+    if total == 0
+        || !matches!(
+            result.status,
+            TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Failed | TaskStatus::Running
+        )
+    {
         return None;
     }
     Some(format!("[{}/{}]", completed.min(total), total))
@@ -119,7 +124,7 @@ pub fn build_header(
         .filter(|result| matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped))
         .count();
     let total = results.len();
-    let mut header = format!("{run_id} [{finished}/{total}]");
+    let mut header = format!("[{finished}/{total}] {run_id}");
     if visible_width(&header) > width {
         header = fit_line(&header, width);
     } else {
