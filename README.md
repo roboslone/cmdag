@@ -4,6 +4,12 @@ Run named tasks from a declarative `tasks.toml` DAG: dependencies, glob selectio
 env/dir expansion, per-command logs, concurrency, conditions, and a final plain
 summary. Single Rust binary, Unix/macOS only.
 
+## Demo
+
+[![cmdag demo: parallel tasks with per-task timers](https://asciinema.org/a/1277563.svg)](https://asciinema.org/a/1277563)
+
+Click the image to watch the full recording.
+
 ## Install
 
 Prebuilt binaries are published with GitHub releases. Install with
