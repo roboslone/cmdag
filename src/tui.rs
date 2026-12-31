@@ -43,14 +43,14 @@ const TIMER_WIDTH: usize = 16;
 
 fn marker(status: TaskStatus, spinner: Option<usize>) -> String {
     match status {
-        TaskStatus::Succeeded => "[✔]".to_string(),
-        TaskStatus::Skipped => "[\u{2013}]".to_string(),
-        TaskStatus::Failed => "[x]".to_string(),
+        TaskStatus::Succeeded => "✔".to_string(),
+        TaskStatus::Skipped => "\u{2013}".to_string(),
+        TaskStatus::Failed => "x".to_string(),
         TaskStatus::Running => match spinner {
-            Some(frame) => format!("[{}]", SPINNER[frame % SPINNER.len()]),
-            None => "[⣟]".to_string(),
+            Some(frame) => SPINNER[frame % SPINNER.len()].to_string(),
+            None => "⣟".to_string(),
         },
-        TaskStatus::Pending => "[·]".to_string(),
+        TaskStatus::Pending => "·".to_string(),
     }
 }
 
@@ -94,9 +94,9 @@ fn task_line(result: &TaskResult, spinner: Option<usize>, width: usize) -> Strin
 
 fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
     let (marker, color) = if command.code == 0 {
-        ("[✔]", GREEN)
+        ("✔", GREEN)
     } else {
-        ("[x]", RED)
+        ("x", RED)
     };
     let label = command_label(&command.raw);
     let base = format!("    {} {}", paint(color, marker), label);
@@ -258,7 +258,7 @@ fn live_command_line(live: &LiveCommand, spinner: Option<usize>, width: usize) -
         Some(frame) => SPINNER[frame % SPINNER.len()],
         None => "⣟",
     };
-    let base = format!("    {} {}", paint(BLUE, &format!("[{glyph}]")), label);
+    let base = format!("    {} {}", paint(BLUE, glyph), label);
     with_timer(&base, &format_duration(live.start.elapsed()), width)
 }
 
@@ -690,8 +690,8 @@ mod tests {
             })
             .collect();
 
-        assert!(frames[0].contains("[⠋]"), "frame 0: {}", frames[0]);
-        assert!(frames[1].contains("[⠙]"), "frame 1: {}", frames[1]);
+        assert!(frames[0].contains("⠋"), "frame 0: {}", frames[0]);
+        assert!(frames[1].contains("⠙"), "frame 1: {}", frames[1]);
         assert_ne!(frames[0], frames[1]);
     }
 
@@ -789,7 +789,7 @@ mod tests {
             .iter()
             .find(|line| line.contains("echo one"))
             .expect("echo one");
-        assert!(one.starts_with("    [✔] echo one"), "echo one: {one:?}");
+        assert!(one.starts_with("    ✔ echo one"), "echo one: {one:?}");
         assert_eq!(visible_width(one), 80);
         assert!(
             one.ends_with(&format!("{:>16}", "0.0s")),
@@ -804,9 +804,9 @@ mod tests {
 
         let a = stripped
             .iter()
-            .find(|line| line.starts_with("[✔] a"))
+            .find(|line| line.starts_with("✔ a"))
             .expect("task a");
-        assert!(a.starts_with("[✔] a"), "task line: {a:?}");
+        assert!(a.starts_with("✔ a"), "task line: {a:?}");
         assert_eq!(visible_width(a), 80);
         assert!(
             a.ends_with(&format!("{:>16}", "2.0s")),
@@ -845,8 +845,8 @@ mod tests {
         );
         assert!(short.ends_with(&format!("{:>16}", "0.0s")));
         assert!(long.ends_with(&format!("{:>16}", "12.3s")));
-        assert!(short.starts_with("    [✔] echo work"));
-        assert!(long.starts_with("    [✔] echo work"));
+        assert!(short.starts_with("    ✔ echo work"));
+        assert!(long.starts_with("    ✔ echo work"));
     }
 
     fn strip_ansi(text: &str) -> String {

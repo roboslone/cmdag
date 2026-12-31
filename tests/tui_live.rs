@@ -399,9 +399,9 @@ fn tui_six_task_dag_screen_has_completed_commands_and_compact_indent() {
 
     let t6_line = screen
         .lines()
-        .find(|line| line.trim_start().starts_with('[') && line.trim_start().contains(" t6 "))
+        .find(|line| !line.starts_with(' ') && line.contains(" t6 "))
         .expect("t6 task line");
-    assert!(t6_line.starts_with('['), "task line indented: {t6_line:?}");
+    assert!(!t6_line.starts_with(' '), "task line indented: {t6_line:?}");
 
     for needle in ["echo t6-1", "echo t6-2"] {
         let line = screen
@@ -436,9 +436,9 @@ fn tui_six_task_small_screen_keeps_running_task_block() {
     );
     let t6_line = screen
         .lines()
-        .find(|line| line.trim_start().starts_with('[') && line.trim_start().contains(" t6 "))
+        .find(|line| !line.starts_with(' ') && line.contains(" t6 "))
         .expect("t6 task line");
-    assert!(t6_line.starts_with('['), "task line indented: {t6_line:?}");
+    assert!(!t6_line.starts_with(' '), "task line indented: {t6_line:?}");
 }
 
 fn six_task_spec(dir: &TempDir) -> PathBuf {

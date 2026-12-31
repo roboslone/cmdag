@@ -15,11 +15,11 @@ use crate::exec::{format_duration, CommandResult, TaskResult, TaskStatus};
 /// longest command label plus 4.
 fn marker(status: TaskStatus) -> &'static str {
     match status {
-        TaskStatus::Succeeded => "[✔]",
-        TaskStatus::Skipped => "[\u{2013}]",
-        TaskStatus::Failed => "[x]",
-        TaskStatus::Running => "[⣟]",
-        TaskStatus::Pending => "[·]",
+        TaskStatus::Succeeded => "✔",
+        TaskStatus::Skipped => "\u{2013}",
+        TaskStatus::Failed => "x",
+        TaskStatus::Running => "⣟",
+        TaskStatus::Pending => "·",
     }
 }
 
@@ -125,7 +125,7 @@ fn print_summary_impl(
         )?;
         if show_tree {
             for command in &result.commands {
-                let command_marker = if command.code == 0 { "[✔]" } else { "[x]" };
+                let command_marker = if command.code == 0 { "✔" } else { "x" };
                 let command_marker = if color {
                     paint(
                         color,
@@ -161,9 +161,9 @@ fn print_summary_impl(
     for result in failed {
         if show_tree {
             let title = if color {
-                paint(color, "31", "[x]")
+                paint(color, "31", "x")
             } else {
-                "[x]".to_string()
+                "x".to_string()
             };
             writeln!(
                 out,
@@ -173,7 +173,7 @@ fn print_summary_impl(
                 timer(result.duration())
             )?;
             for command in &result.commands {
-                let command_marker = if command.code == 0 { "[✔]" } else { "[x]" };
+                let command_marker = if command.code == 0 { "✔" } else { "x" };
                 let command_marker = if color {
                     paint(
                         color,
@@ -198,9 +198,9 @@ fn print_summary_impl(
             result.commands.iter().find(|command| command.code != 0)
         {
             let title = if color {
-                paint(color, "31", "[x]")
+                paint(color, "31", "x")
             } else {
-                "[x]".to_string()
+                "x".to_string()
             };
             writeln!(
                 out,

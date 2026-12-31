@@ -204,7 +204,7 @@ cmd = "echo hello"
         stdout.contains("completed successfully"),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("[✔] hello"), "stdout: {stdout}");
+    assert!(stdout.contains("✔ hello"), "stdout: {stdout}");
 
     let log = find_log(&harness.logs(), "commands", 1);
     let content = read(&log);
@@ -268,14 +268,14 @@ cmd = "touch other-ran"
     );
     let minus = "\u{2013}";
     assert!(
-        stdout.contains(&format!("[{minus}] cond")),
+        stdout.contains(&format!("{minus} cond")),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains(&format!("[{minus}] child")),
+        stdout.contains(&format!("{minus} child")),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("[✔] other"), "stdout: {stdout}");
+    assert!(stdout.contains("✔ other"), "stdout: {stdout}");
 
     assert!(!harness.dir.path().join("cond-ran").exists());
     assert!(!harness.dir.path().join("child-ran").exists());
@@ -301,8 +301,8 @@ cmd = "echo fine"
     assert!(stdout.contains("command #1: failed in"), "stdout: {stdout}");
     assert!(stdout.contains("code: 3"), "stdout: {stdout}");
     assert!(stdout.contains("boom"), "stdout: {stdout}");
-    assert!(stdout.contains("[x] bad"), "stdout: {stdout}");
-    assert!(stdout.contains("[✔] good"), "stdout: {stdout}");
+    assert!(stdout.contains("x bad"), "stdout: {stdout}");
+    assert!(stdout.contains("✔ good"), "stdout: {stdout}");
     assert!(
         stdout.contains("Command: echo boom >&2; exit 3"),
         "stdout: {stdout}"
@@ -576,8 +576,8 @@ cmd = ["echo one", "echo two; exit 1"]
     assert_eq!(output.status.code(), Some(1));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("    [✔] echo one"), "stdout: {stdout}");
-    assert!(stdout.contains("    [x]"), "stdout: {stdout}");
+    assert!(stdout.contains("    ✔ echo one"), "stdout: {stdout}");
+    assert!(stdout.contains("    x"), "stdout: {stdout}");
     assert!(stdout.contains("    Command:"), "stdout: {stdout}");
     assert!(stdout.contains("    Code: 1"), "stdout: {stdout}");
     assert!(
@@ -613,9 +613,9 @@ cmd = "echo ok"
     assert_eq!(output.status.code(), Some(1));
 
     let stdout = harness.stdout(&output);
-    let zzz = stdout.find("[✔] zzz").expect("zzz in summary");
-    let aaa = stdout.find("[x] aaa").expect("aaa fail block");
-    let mmm = stdout.find("[x] mmm").expect("mmm fail block");
+    let zzz = stdout.find("✔ zzz").expect("zzz in summary");
+    let aaa = stdout.find("x aaa").expect("aaa fail block");
+    let mmm = stdout.find("x mmm").expect("mmm fail block");
     assert!(
         zzz < aaa,
         "failed tasks must not appear in graph:\n{stdout}"
@@ -828,7 +828,7 @@ cmd = "touch started; sleep 30"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[x] slow"), "stdout: {stdout}");
+    assert!(stdout.contains("x slow"), "stdout: {stdout}");
     assert!(stdout.contains("interrupted"), "stdout: {stdout}");
 }
 
@@ -855,7 +855,7 @@ cmd = "sh -c 'trap \"\" INT; touch started; while true; do sleep 0.2; done'"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(130));
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("[x] slow"), "stdout: {stdout}");
+    assert!(stdout.contains("x slow"), "stdout: {stdout}");
 }
 
 #[test]
