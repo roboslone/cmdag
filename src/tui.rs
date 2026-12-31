@@ -95,9 +95,11 @@ fn completed_command_count(result: &TaskResult) -> usize {
     completed.min(total)
 }
 
+/// Counters are only shown for running/failed tasks; pending, skipped, and
+/// succeeded tasks omit them.
 fn task_counter(result: &TaskResult, completed: usize) -> Option<String> {
     let total = result.all_commands.len();
-    if total == 0 {
+    if total == 0 || !matches!(result.status, TaskStatus::Running | TaskStatus::Failed) {
         return None;
     }
     Some(format!("[{}/{}]", completed.min(total), total))
@@ -728,8 +730,8 @@ mod tests {
             .find(|line| line.contains("pending"))
             .expect("pending task");
         assert!(
-            pending_task.contains("[0/2] pending"),
-            "pending task: {pending_task:?}"
+            !pending_task.contains('['),
+            "pending task should not have a counter: {pending_task:?}"
         );
         assert!(stripped
             .iter()
@@ -743,8 +745,8 @@ mod tests {
             .find(|line| line.contains("skipped"))
             .expect("skipped task");
         assert!(
-            skipped_task.contains("[0/2] skipped"),
-            "skipped task: {skipped_task:?}"
+            !skipped_task.contains('['),
+            "skipped task should not have a counter: {skipped_task:?}"
         );
         assert!(!stripped
             .iter()
@@ -857,25 +859,13 @@ mod tests {
     }
 
     #[test]
-    fn counters_reflect_completed_commands_and_skip_zero_command_tasks() {
+    fn counters_reflect_completed_commands_and_zero_command_tasks() {
         let cases: Vec<(TaskStatus, &[&str], Vec<crate::exec::CommandResult>, &str)> = vec![
             (
-                TaskStatus::Succeeded,
+                TaskStatus::Running,
                 &["echo one", "echo two"],
                 vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
                 "[2/2]",
-            ),
-            (
-                TaskStatus::Pending,
-                &["echo one", "echo two"],
-                vec![],
-                "[0/2]",
-            ),
-            (
-                TaskStatus::Skipped,
-                &["echo one", "echo two"],
-                vec![],
-                "[0/2]",
             ),
             (
                 TaskStatus::Failed,
@@ -909,7 +899,7 @@ mod tests {
         let mut results = IndexMap::new();
         results.insert(
             "zero".to_string(),
-            task("zero", TaskStatus::Succeeded, vec![]),
+            task("zero", TaskStatus::Running, vec![]),
         );
         let lines = build_lines(&["zero".to_string()], &results, true, false, 80);
         let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
@@ -921,14 +911,94 @@ mod tests {
             !task.contains('['),
             "zero-command task should not have a counter: {task:?}"
         );
-        assert!(task.contains("✔ zero"), "task: {task:?}");
+        assert!(task.contains("zero"), "task: {task:?}");
+    }
+
+    #[test]
+    fn counters_only_for_running_and_failed() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "ok".to_string(),
+            task_full(
+                "ok",
+                TaskStatus::Succeeded,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+            ),
+        );
+        results.insert(
+            "pending".to_string(),
+            task_full(
+                "pending",
+                TaskStatus::Pending,
+                &["echo one", "echo two"],
+                vec![],
+            ),
+        );
+        results.insert(
+            "skipped".to_string(),
+            task_full(
+                "skipped",
+                TaskStatus::Skipped,
+                &["echo one", "echo two"],
+                vec![],
+            ),
+        );
+        results.insert(
+            "run".to_string(),
+            task_full(
+                "run",
+                TaskStatus::Running,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+            ),
+        );
+        results.insert(
+            "bad".to_string(),
+            task_full(
+                "bad",
+                TaskStatus::Failed,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
+            ),
+        );
+
+        let order: Vec<String> = ["ok", "pending", "skipped", "run", "bad"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let lines = build_lines(&order, &results, true, false, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+
+        for name in ["ok", "pending", "skipped"] {
+            let task = stripped
+                .iter()
+                .find(|line| line.contains(name))
+                .expect("task");
+            assert!(
+                !task.contains('['),
+                "{name} should not have a counter: {task:?}"
+            );
+        }
+
+        let run = stripped
+            .iter()
+            .find(|line| line.contains("run"))
+            .expect("run task");
+        assert!(run.contains("[2/2] run"), "run: {run:?}");
+
+        let bad = stripped
+            .iter()
+            .find(|line| line.contains("bad"))
+            .expect("bad task");
+        assert!(bad.contains("[1/2] bad"), "bad: {bad:?}");
     }
 
     #[test]
     fn counters_count_commands_not_conditions() {
         let mut result = task_full(
             "t",
-            TaskStatus::Succeeded,
+            TaskStatus::Running,
             &["echo one", "echo two"],
             vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
         );
@@ -956,7 +1026,7 @@ mod tests {
             "t".to_string(),
             task_full(
                 "t",
-                TaskStatus::Succeeded,
+                TaskStatus::Running,
                 &["echo one", "echo two"],
                 vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
             ),
@@ -1120,9 +1190,9 @@ mod tests {
 
         let a = stripped
             .iter()
-            .find(|line| line.starts_with("✔ [2/2] a"))
+            .find(|line| line.starts_with("✔ a"))
             .expect("task a");
-        assert!(a.starts_with("✔ [2/2] a"), "task line: {a:?}");
+        assert!(a.starts_with("✔ a"), "task line: {a:?}");
         assert_eq!(visible_width(a), 80);
         assert!(
             a.ends_with(&format!("{:>16}", "2.0s")),
