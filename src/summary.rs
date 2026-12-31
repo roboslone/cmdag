@@ -1,12 +1,21 @@
 //! TUI-only post-execution summary: the resolved graph (no outputs, no
 //! failures) plus fail blocks in topsort order.
+//!
+//! The summary is built as ratatui text, rendered into a buffer, and serialized
+//! to ANSI for printing after the alternate screen is left.
 
 use std::io::{self, Write};
-use std::time::Duration;
 
 use indexmap::IndexMap;
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::Widget;
+use unicode_width::UnicodeWidthStr;
 
 use crate::exec::{format_duration, CommandResult, TaskResult, TaskStatus};
+use crate::tui::render::parse_ansi;
 
 /// The summary shares one timer column for task and command lines when the
 /// tree is shown. Command labels are truncated to 60 chars plus "...";
@@ -23,18 +32,14 @@ fn marker(status: TaskStatus) -> &'static str {
     }
 }
 
-fn marker_color(status: TaskStatus) -> &'static str {
+fn marker_color(status: TaskStatus) -> Color {
     match status {
-        TaskStatus::Succeeded => "32",
-        TaskStatus::Skipped => "33",
-        TaskStatus::Failed => "31",
-        TaskStatus::Running => "34",
-        TaskStatus::Pending => "90",
+        TaskStatus::Succeeded => Color::Green,
+        TaskStatus::Skipped => Color::Yellow,
+        TaskStatus::Failed => Color::Red,
+        TaskStatus::Running => Color::Blue,
+        TaskStatus::Pending => Color::DarkGray,
     }
-}
-
-fn paint(color: &str, text: &str) -> String {
-    format!("\x1b[{color}m{text}\x1b[0m")
 }
 
 fn command_label(raw: &str) -> String {
@@ -48,21 +53,102 @@ fn command_label(raw: &str) -> String {
     }
 }
 
-pub fn print_summary(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    show_tree: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    print_summary_impl(order, results, show_tree, out)
+fn gray(text: String) -> Span<'static> {
+    Span::styled(text, Style::default().fg(Color::DarkGray))
 }
 
-fn print_summary_impl(
+/// Gray the text of a tail line while keeping explicit ANSI colors/modifiers
+/// from the command output. The indent stays outside the gray runs so it is
+/// not part of a colored span.
+fn gray_spans(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    spans
+        .into_iter()
+        .map(|span| {
+            let fg = match span.style.fg {
+                Some(Color::Reset) | None => Color::DarkGray,
+                Some(color) => color,
+            };
+            Span::styled(span.content, span.style.fg(fg))
+        })
+        .collect()
+}
+
+fn task_line(result: &TaskResult, width: usize, failed_title: bool) -> Line<'static> {
+    let (marker, color) = if failed_title {
+        ("✗", Color::Red)
+    } else {
+        (marker(result.status), marker_color(result.status))
+    };
+    let mut spans = vec![
+        Span::styled(marker.to_string(), Style::default().fg(color)),
+        Span::raw(" "),
+    ];
+    let padded_name = format!("{:<width$}", result.name);
+    spans.extend(parse_ansi(&padded_name));
+    spans.push(Span::raw(" "));
+    spans.push(gray(format_duration(result.duration())));
+    Line::from(spans)
+}
+
+fn command_lines(result: &TaskResult, command_width: usize) -> Vec<Line<'static>> {
+    result
+        .commands
+        .iter()
+        .map(|command| {
+            let (marker, color) = if command.code == 0 {
+                ("✔", Color::Green)
+            } else {
+                ("✗", Color::Red)
+            };
+            let mut spans = vec![
+                Span::raw("    "),
+                Span::styled(marker.to_string(), Style::default().fg(color)),
+                Span::raw(" "),
+            ];
+            spans.extend(parse_ansi(&format!(
+                "{:<command_width$}",
+                command_label(&command.raw)
+            )));
+            spans.push(Span::raw(" "));
+            spans.push(gray(format_duration(command.duration)));
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn fail_block_lines(command: &CommandResult, indent: usize) -> Vec<Line<'static>> {
+    let pad = " ".repeat(indent);
+    let mut command_line = vec![Span::raw(format!("{pad}Command: "))];
+    command_line.extend(parse_ansi(&command.raw));
+    let mut lines = vec![
+        Line::from(command_line),
+        Line::from(vec![Span::raw(format!("{pad}Code: {}", command.code))]),
+        Line::from(vec![Span::raw(format!(
+            "{pad}Log: {}",
+            command.log.display()
+        ))]),
+    ];
+    let label = if command.truncated {
+        "Output (truncated):"
+    } else {
+        "Output:"
+    };
+    if !command.tail.is_empty() {
+        lines.push(Line::from(vec![Span::raw(format!("{pad}{label}"))]));
+        for tail in &command.tail {
+            let mut spans = vec![Span::raw(" ".repeat(indent + 4))];
+            spans.extend(gray_spans(parse_ansi(tail)));
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
+}
+
+fn build_summary(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
-    out: &mut impl Write,
-) -> io::Result<()> {
+) -> Text<'static> {
     let task_width = order
         .iter()
         .filter_map(|name| results.get(name))
@@ -81,10 +167,7 @@ fn print_summary_impl(
     };
     let width = task_width.max(max_command_width + 4);
     let command_width = width - 4;
-    let timer = |duration: Duration| -> String {
-        let text = format_duration(duration);
-        paint("90", &text)
-    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
 
     for name in order {
         let Some(result) = results.get(name) else {
@@ -93,27 +176,9 @@ fn print_summary_impl(
         if result.status == TaskStatus::Failed {
             continue;
         }
-        let marker = paint(marker_color(result.status), marker(result.status));
-        writeln!(
-            out,
-            "{} {:<width$} {}",
-            marker,
-            result.name,
-            timer(result.duration())
-        )?;
+        lines.push(task_line(result, width, false));
         if show_tree {
-            for command in &result.commands {
-                let command_marker = if command.code == 0 { "✔" } else { "✗" };
-                let command_marker =
-                    paint(if command.code == 0 { "32" } else { "31" }, command_marker);
-                writeln!(
-                    out,
-                    "    {} {:<command_width$} {}",
-                    command_marker,
-                    command_label(&command.raw),
-                    timer(command.duration)
-                )?;
-            }
+            lines.extend(command_lines(result, command_width));
         }
     }
 
@@ -123,85 +188,145 @@ fn print_summary_impl(
         .filter(|result| result.status == TaskStatus::Failed)
         .collect();
 
-    if failed.is_empty() {
-        return Ok(());
-    }
-
-    writeln!(out)?;
-
-    for result in failed {
-        if show_tree {
-            let title = paint("31", "✗");
-            writeln!(
-                out,
-                "{} {:<width$} {}",
-                title,
-                result.name,
-                timer(result.duration())
-            )?;
-            for command in &result.commands {
-                let command_marker = if command.code == 0 { "✔" } else { "✗" };
-                let command_marker =
-                    paint(if command.code == 0 { "32" } else { "31" }, command_marker);
-                writeln!(
-                    out,
-                    "    {} {:<command_width$} {}",
-                    command_marker,
-                    command_label(&command.raw),
-                    timer(command.duration)
-                )?;
+    if !failed.is_empty() {
+        lines.push(Line::default());
+        for result in failed {
+            lines.push(task_line(result, width, true));
+            if show_tree {
+                lines.extend(command_lines(result, command_width));
+                if let Some(failed_command) =
+                    result.commands.iter().find(|command| command.code != 0)
+                {
+                    lines.extend(fail_block_lines(failed_command, 4));
+                }
+            } else if let Some(failed_command) =
+                result.commands.iter().find(|command| command.code != 0)
+            {
+                lines.extend(fail_block_lines(failed_command, 4));
             }
-            if let Some(failed_command) = result.commands.iter().find(|command| command.code != 0) {
-                print_fail_block(out, failed_command, 4)?;
-            }
-        } else if let Some(failed_command) =
-            result.commands.iter().find(|command| command.code != 0)
-        {
-            let title = paint("31", "✗");
-            writeln!(
-                out,
-                "{} {:<width$} {}",
-                title,
-                result.name,
-                timer(result.duration())
-            )?;
-            writeln!(out, "    Command: {}", failed_command.raw)?;
-            writeln!(out, "    Code: {}", failed_command.code)?;
-            writeln!(out, "    Log: {}", failed_command.log.display())?;
-            print_output(out, failed_command, 4)?;
         }
     }
 
-    Ok(())
+    Text::from(lines)
 }
 
-fn print_fail_block(
-    out: &mut impl Write,
-    command: &CommandResult,
-    indent: usize,
-) -> io::Result<()> {
-    let pad = " ".repeat(indent);
-    writeln!(out, "{pad}Command: {}", command.raw)?;
-    writeln!(out, "{pad}Code: {}", command.code)?;
-    writeln!(out, "{pad}Log: {}", command.log.display())?;
-    print_output(out, command, indent)
-}
-
-fn print_output(out: &mut impl Write, command: &CommandResult, indent: usize) -> io::Result<()> {
-    if command.tail.is_empty() {
-        return Ok(());
+/// Render `text` into a buffer sized to its widest line and serialize the
+/// buffer to ANSI. Per-line widths keep shorter lines from gaining trailing
+/// padding; wide characters occupy two buffer cells and are emitted once.
+fn render_text_ansi(text: Text<'_>) -> String {
+    let widths: Vec<usize> = text.lines.iter().map(|line| line.width()).collect();
+    if widths.is_empty() {
+        return String::new();
     }
-    let label = if command.truncated {
-        "Output (truncated):"
+    let width = widths.iter().copied().max().unwrap_or(0).max(1);
+    let height = widths.len();
+    let area = Rect::new(0, 0, width as u16, height as u16);
+    let mut buffer = Buffer::empty(area);
+    text.render(area, &mut buffer);
+
+    let mut out = String::new();
+    for (y, &line_width) in widths.iter().enumerate() {
+        serialize_row(&buffer, y, line_width, &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+fn serialize_row(buffer: &Buffer, y: usize, width: usize, out: &mut String) {
+    let mut x = 0;
+    let mut current: Option<(Option<Color>, Modifier)> = Some((None, Modifier::empty()));
+    while x < width {
+        let Some(cell) = buffer.cell((x as u16, y as u16)) else {
+            break;
+        };
+        let style = cell_style(cell);
+        if current != Some(style) {
+            write_sgr(out, style);
+            current = Some(style);
+        }
+        let symbol = cell.symbol();
+        if UnicodeWidthStr::width(symbol) == 2 {
+            // Wide grapheme: the following cell is its continuation.
+            out.push_str(symbol);
+            x += 2;
+            continue;
+        }
+        out.push_str(symbol);
+        x += 1;
+    }
+    if let Some(style) = current {
+        if style != (None, Modifier::empty()) {
+            out.push_str("\x1b[0m");
+        }
+    }
+}
+
+fn cell_style(cell: &Cell) -> (Option<Color>, Modifier) {
+    let fg = if matches!(cell.fg, Color::Reset) {
+        None
     } else {
-        "Output:"
+        Some(cell.fg)
     };
-    writeln!(out, "{}{}", " ".repeat(indent), label)?;
-    for line in &command.tail {
-        let line = paint("90", line);
-        writeln!(out, "{}{}", " ".repeat(indent + 4), line)?;
+    (fg, cell.modifier)
+}
+
+fn write_sgr(out: &mut String, style: (Option<Color>, Modifier)) {
+    let (fg, modifiers) = style;
+    if fg.is_none() && modifiers.is_empty() {
+        out.push_str("\x1b[0m");
+        return;
     }
-    Ok(())
+    let mut codes: Vec<&str> = Vec::new();
+    if modifiers.contains(Modifier::BOLD) {
+        codes.push("1");
+    }
+    if modifiers.contains(Modifier::DIM) {
+        codes.push("2");
+    }
+    if modifiers.contains(Modifier::ITALIC) {
+        codes.push("3");
+    }
+    if modifiers.contains(Modifier::UNDERLINED) {
+        codes.push("4");
+    }
+    if let Some(fg) = fg {
+        codes.push(fg_code(fg));
+    }
+    out.push_str("\x1b[");
+    out.push_str(&codes.join(";"));
+    out.push('m');
+}
+
+fn fg_code(color: Color) -> &'static str {
+    match color {
+        Color::Black => "30",
+        Color::Red => "31",
+        Color::Green => "32",
+        Color::Yellow => "33",
+        Color::Blue => "34",
+        Color::Magenta => "35",
+        Color::Cyan => "36",
+        Color::White => "37",
+        Color::DarkGray => "90",
+        Color::LightRed => "91",
+        Color::LightGreen => "92",
+        Color::LightYellow => "93",
+        Color::LightBlue => "94",
+        Color::LightMagenta => "95",
+        Color::LightCyan => "96",
+        _ => "39",
+    }
+}
+
+pub fn print_summary(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let text = build_summary(order, results, show_tree);
+    let ansi = render_text_ansi(text);
+    out.write_all(ansi.as_bytes())
 }
 
 #[cfg(test)]

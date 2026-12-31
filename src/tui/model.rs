@@ -230,7 +230,7 @@ fn with_timer(base: &str, timer: &str, width: usize) -> String {
     let head_width = width - TIMER_WIDTH;
     let head = fit_line(base, head_width);
     let pad = " ".repeat(head_width - visible_width(&head));
-    let timer_col = format!("{timer:>TIMER_WIDTH$}");
+    let timer_col = format!("\x1b[90m{timer:>TIMER_WIDTH$}\x1b[0m");
     format!("{head}{pad}{timer_col}")
 }
 

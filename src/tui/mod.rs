@@ -3,7 +3,7 @@
 //! module polls its snapshot and renders with ratatui.
 
 mod model;
-mod render;
+pub(crate) mod render;
 mod terminal;
 
 pub use terminal::run_tui;
