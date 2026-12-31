@@ -283,6 +283,7 @@ mod tests {
             start: Instant::now() - Duration::from_secs(1),
             end: Some(Instant::now()),
             conditions: Vec::new(),
+            all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
         }
     }
@@ -301,6 +302,7 @@ mod tests {
             start,
             end: Some(end),
             conditions: Vec::new(),
+            all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
         }
     }

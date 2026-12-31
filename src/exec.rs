@@ -53,6 +53,8 @@ pub struct TaskResult {
     pub end: Option<Instant>,
     pub conditions: Vec<CommandResult>,
     pub commands: Vec<CommandResult>,
+    /// All commands declared for the task, in execution order (conditions excluded).
+    pub all_commands: Vec<String>,
 }
 
 impl TaskResult {
@@ -80,6 +82,18 @@ impl LiveCommand {
             .iter()
             .cloned()
             .collect()
+    }
+}
+
+#[cfg(test)]
+impl LiveCommand {
+    pub fn test_new(task: &str, raw: &str) -> Self {
+        Self {
+            task: task.to_string(),
+            raw: raw.to_string(),
+            start: Instant::now(),
+            tail: Arc::new(Mutex::new(VecDeque::new())),
+        }
     }
 }
 
@@ -186,6 +200,10 @@ impl Engine {
                     end: None,
                     conditions: Vec::new(),
                     commands: Vec::new(),
+                    all_commands: runtimes
+                        .get(name)
+                        .map(|runtime| runtime.task.cmds.clone())
+                        .unwrap_or_default(),
                 },
             );
         }
@@ -378,6 +396,10 @@ impl Engine {
             .clone()
     }
 
+    pub fn double_interrupt(&self) -> bool {
+        self.interrupt.double.load(Ordering::SeqCst)
+    }
+
     pub fn snapshot_live(&self) -> (IndexMap<String, TaskResult>, IndexMap<String, LiveCommand>) {
         let guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
         (guard.results.clone(), guard.current.clone())
@@ -440,6 +462,7 @@ fn run_task(
         end: None,
         conditions: Vec::new(),
         commands: Vec::new(),
+        all_commands: runtime.task.cmds.clone(),
     };
 
     note(printer, format!("task \"{}\": started", runtime.task.name));

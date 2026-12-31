@@ -79,16 +79,29 @@ fn command_label(raw: &str) -> String {
     }
 }
 
-fn task_line(result: &TaskResult, spinner: Option<usize>, width: usize) -> String {
+fn task_counter(result: &TaskResult, attempted: usize) -> Option<String> {
+    let total = result.all_commands.len();
+    if total == 0 {
+        return None;
+    }
+    Some(format!("[{}/{}]", attempted.min(total), total))
+}
+
+fn task_line(
+    result: &TaskResult,
+    spinner: Option<usize>,
+    width: usize,
+    attempted: usize,
+) -> String {
     let timer = match result.status {
         TaskStatus::Pending => format_duration(Duration::ZERO),
         _ => format_duration(result.duration()),
     };
-    let base = format!(
-        "{} {}",
-        paint(marker_color(result.status), &marker(result.status, spinner)),
-        result.name
-    );
+    let icon = paint(marker_color(result.status), &marker(result.status, spinner));
+    let base = match task_counter(result, attempted) {
+        Some(counter) => format!("{icon} {counter} {}", result.name),
+        None => format!("{icon} {}", result.name),
+    };
     with_timer(&base, &timer, width)
 }
 
@@ -101,6 +114,12 @@ fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
     let label = command_label(&command.raw);
     let base = format!("    {} {}", paint(color, marker), label);
     with_timer(&base, &format_duration(command.duration), width)
+}
+
+fn pending_command_line(raw: &str, width: usize) -> String {
+    let label = command_label(raw);
+    let base = format!("    {} {}", paint(DIM, "·"), label);
+    with_timer(&base, "", width)
 }
 
 fn output_lines(command: &crate::exec::CommandResult, indent: usize) -> Vec<String> {
@@ -201,30 +220,44 @@ fn render_lines(
         let live = current
             .and_then(|map| map.get(name))
             .filter(|_| result.status == TaskStatus::Running);
+        let attempted =
+            (result.commands.len() + usize::from(live.is_some())).min(result.all_commands.len());
         match result.status {
-            TaskStatus::Pending | TaskStatus::Skipped => {
-                lines.push(task_line(result, spinner, width));
+            TaskStatus::Skipped => {
+                lines.push(task_line(result, spinner, width, attempted));
             }
             _ => {
-                lines.push(task_line(result, spinner, width));
+                lines.push(task_line(result, spinner, width, attempted));
                 if show_tree {
-                    for command in &result.commands {
-                        lines.push(command_line(command, width));
-                        let is_last =
-                            std::ptr::eq(command, result.commands.last().expect("commands"));
-                        let show_output = command.code != 0
-                            || (result.status == TaskStatus::Running && show_output && is_last);
-                        if show_output {
-                            lines.extend(output_lines(command, 4));
-                        }
-                    }
-                    if let Some(live) = live {
-                        lines.push(live_command_line(live, spinner, width));
-                        if show_output {
-                            let tail = live.tail_snapshot();
-                            if !tail.is_empty() {
-                                lines.extend(live_output_lines(&tail, 4));
+                    let total = result.all_commands.len();
+                    let completed = result.commands.len().min(total);
+                    let live_index = live
+                        .as_ref()
+                        .filter(|_| completed < total)
+                        .map(|_| completed);
+                    for (index, raw) in result.all_commands.iter().enumerate() {
+                        if index < completed {
+                            let command = &result.commands[index];
+                            lines.push(command_line(command, width));
+                            let is_last_completed = index + 1 == completed;
+                            let show_output = command.code != 0
+                                || (result.status == TaskStatus::Running
+                                    && show_output
+                                    && is_last_completed);
+                            if show_output {
+                                lines.extend(output_lines(command, 4));
                             }
+                        } else if Some(index) == live_index {
+                            let live = live.as_ref().expect("live command");
+                            lines.push(live_command_line(live, spinner, width));
+                            if show_output {
+                                let tail = live.tail_snapshot();
+                                if !tail.is_empty() {
+                                    lines.extend(live_output_lines(&tail, 4));
+                                }
+                            }
+                        } else {
+                            lines.push(pending_command_line(raw, width));
                         }
                     }
                 } else if let Some(live) = live {
@@ -514,7 +547,11 @@ pub fn run_tui(
     let _ = out.flush();
 
     let _ = engine_handle.join();
-    exit_code
+    if engine.double_interrupt() {
+        130
+    } else {
+        exit_code
+    }
 }
 
 #[cfg(test)]
@@ -557,6 +594,24 @@ mod tests {
             start: Instant::now() - Duration::from_secs(2),
             end: Some(Instant::now()),
             conditions: Vec::new(),
+            all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
+            commands,
+        }
+    }
+
+    fn task_full(
+        name: &str,
+        status: TaskStatus,
+        all_commands: &[&str],
+        commands: Vec<crate::exec::CommandResult>,
+    ) -> TaskResult {
+        TaskResult {
+            name: name.to_string(),
+            status,
+            start: Instant::now() - Duration::from_secs(2),
+            end: Some(Instant::now()),
+            conditions: Vec::new(),
+            all_commands: all_commands.iter().map(|raw| (*raw).to_string()).collect(),
             commands,
         }
     }
@@ -626,22 +681,24 @@ mod tests {
     }
 
     #[test]
-    fn pending_and_skipped_tasks_have_no_commands() {
+    fn pending_and_skipped_commands_follow_status() {
         let mut results = IndexMap::new();
         results.insert(
             "pending".to_string(),
-            task(
+            task_full(
                 "pending",
                 TaskStatus::Pending,
-                vec![command(0, "echo nope", &[])],
+                &["echo pending one", "echo pending two"],
+                vec![],
             ),
         );
         results.insert(
             "skipped".to_string(),
-            task(
+            task_full(
                 "skipped",
                 TaskStatus::Skipped,
-                vec![command(0, "echo nope", &[])],
+                &["echo skipped one", "echo skipped two"],
+                vec![],
             ),
         );
 
@@ -652,9 +709,250 @@ mod tests {
             false,
             80,
         );
-        assert!(!lines.iter().any(|line| line.contains("echo nope")));
-        assert!(lines.iter().any(|line| line.contains("pending")));
-        assert!(lines.iter().any(|line| line.contains("skipped")));
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+
+        let pending_task = stripped
+            .iter()
+            .find(|line| line.contains("pending"))
+            .expect("pending task");
+        assert!(
+            pending_task.contains("[0/2] pending"),
+            "pending task: {pending_task:?}"
+        );
+        assert!(stripped
+            .iter()
+            .any(|line| line.contains("    · echo pending one")));
+        assert!(stripped
+            .iter()
+            .any(|line| line.contains("    · echo pending two")));
+
+        let skipped_task = stripped
+            .iter()
+            .find(|line| line.contains("skipped"))
+            .expect("skipped task");
+        assert!(
+            skipped_task.contains("[0/2] skipped"),
+            "skipped task: {skipped_task:?}"
+        );
+        assert!(!stripped
+            .iter()
+            .any(|line| line.contains("echo skipped one")));
+        assert!(!stripped
+            .iter()
+            .any(|line| line.contains("echo skipped two")));
+    }
+
+    #[test]
+    fn tree_shows_pending_commands_and_live_counter() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "run".to_string(),
+            task_full(
+                "run",
+                TaskStatus::Running,
+                &["echo one", "echo two", "echo three"],
+                vec![command(0, "echo one", &[])],
+            ),
+        );
+        let mut current = IndexMap::new();
+        current.insert(
+            "run".to_string(),
+            crate::exec::LiveCommand::test_new("run", "echo two"),
+        );
+
+        let lines =
+            build_lines_with_current(&["run".to_string()], &results, &current, true, false, 0, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("run"))
+            .expect("task");
+        assert!(task.contains("[2/3] run"), "task: {task:?}");
+
+        let one = stripped
+            .iter()
+            .find(|line| line.contains("echo one"))
+            .expect("one");
+        assert!(one.starts_with("    ✔ echo one"), "one: {one:?}");
+
+        let two = stripped
+            .iter()
+            .find(|line| line.contains("echo two"))
+            .expect("two");
+        assert!(two.starts_with("    ⠋ echo two"), "two: {two:?}");
+
+        let three = stripped
+            .iter()
+            .find(|line| line.contains("echo three"))
+            .expect("three");
+        assert!(three.starts_with("    · echo three"), "three: {three:?}");
+        assert!(
+            !three.contains("0.0s"),
+            "pending timer should be blank: {three:?}"
+        );
+
+        let raw_three = lines
+            .iter()
+            .find(|line| line.contains("echo three"))
+            .expect("raw three");
+        assert!(
+            raw_three.contains("\u{1b}[90m·"),
+            "pending marker should be dim: {raw_three:?}"
+        );
+    }
+
+    #[test]
+    fn tree_shows_remaining_commands_pending_after_failure() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task_full(
+                "bad",
+                TaskStatus::Failed,
+                &["echo one", "echo two", "echo three"],
+                vec![
+                    command(0, "echo one", &[]),
+                    command(1, "echo two", &["bad-output"]),
+                ],
+            ),
+        );
+
+        let lines = build_lines(&["bad".to_string()], &results, true, false, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("bad"))
+            .expect("task");
+        assert!(task.contains("[2/3] bad"), "task: {task:?}");
+        assert!(stripped
+            .iter()
+            .any(|line| line.starts_with("    ✔ echo one")));
+        assert!(stripped
+            .iter()
+            .any(|line| line.starts_with("    ✗ echo two")));
+
+        let three = stripped
+            .iter()
+            .find(|line| line.contains("echo three"))
+            .expect("three");
+        assert!(three.starts_with("    · echo three"), "three: {three:?}");
+        assert!(
+            !three.contains("0.0s"),
+            "pending timer should be blank: {three:?}"
+        );
+    }
+
+    #[test]
+    fn counters_reflect_attempted_commands_and_skip_zero_command_tasks() {
+        let cases: Vec<(TaskStatus, &[&str], Vec<crate::exec::CommandResult>, &str)> = vec![
+            (
+                TaskStatus::Succeeded,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+                "[2/2]",
+            ),
+            (
+                TaskStatus::Pending,
+                &["echo one", "echo two"],
+                vec![],
+                "[0/2]",
+            ),
+            (
+                TaskStatus::Skipped,
+                &["echo one", "echo two"],
+                vec![],
+                "[0/2]",
+            ),
+            (
+                TaskStatus::Failed,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
+                "[2/2]",
+            ),
+        ];
+
+        for (status, all_commands, commands, expected) in cases {
+            let mut results = IndexMap::new();
+            results.insert(
+                "t".to_string(),
+                task_full("t", status, all_commands, commands),
+            );
+            let lines = build_lines(&["t".to_string()], &results, true, false, 80);
+            let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+            let task = stripped
+                .iter()
+                .find(|line| line.contains("t"))
+                .expect("task");
+            assert!(task.contains(expected), "{status:?}: {task:?}");
+        }
+
+        let mut results = IndexMap::new();
+        results.insert(
+            "zero".to_string(),
+            task("zero", TaskStatus::Succeeded, vec![]),
+        );
+        let lines = build_lines(&["zero".to_string()], &results, true, false, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("zero"))
+            .expect("task");
+        assert!(
+            !task.contains('['),
+            "zero-command task should not have a counter: {task:?}"
+        );
+        assert!(task.contains("✔ zero"), "task: {task:?}");
+    }
+
+    #[test]
+    fn counters_count_commands_not_conditions() {
+        let mut result = task_full(
+            "t",
+            TaskStatus::Succeeded,
+            &["echo one", "echo two"],
+            vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+        );
+        result.conditions.push(command(0, "check", &[]));
+
+        let mut results = IndexMap::new();
+        results.insert("t".to_string(), result);
+        let lines = build_lines(&["t".to_string()], &results, true, false, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("t"))
+            .expect("task");
+        assert!(task.contains("[2/2] t"), "task: {task:?}");
+        assert!(
+            !task.contains("[3/2]"),
+            "conditions should not be counted: {task:?}"
+        );
+    }
+
+    #[test]
+    fn counters_appear_in_minimal_view_without_pending_commands() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "t".to_string(),
+            task_full(
+                "t",
+                TaskStatus::Succeeded,
+                &["echo one", "echo two"],
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+            ),
+        );
+
+        let lines = build_lines(&["t".to_string()], &results, false, false, 80);
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("t"))
+            .expect("task");
+        assert!(task.contains("[2/2] t"), "task: {task:?}");
+        assert!(!lines.iter().any(|line| line.contains("echo one")));
+        assert!(!lines.iter().any(|line| line.contains("echo two")));
     }
 
     #[test]
@@ -804,9 +1102,9 @@ mod tests {
 
         let a = stripped
             .iter()
-            .find(|line| line.starts_with("✔ a"))
+            .find(|line| line.starts_with("✔ [2/2] a"))
             .expect("task a");
-        assert!(a.starts_with("✔ a"), "task line: {a:?}");
+        assert!(a.starts_with("✔ [2/2] a"), "task line: {a:?}");
         assert_eq!(visible_width(a), 80);
         assert!(
             a.ends_with(&format!("{:>16}", "2.0s")),

@@ -368,7 +368,9 @@ fn tui_double_ctrl_c_exits_130() {
         dump(&session)
     );
     session.send_bytes(b"\x03");
-    thread::sleep(Duration::from_millis(100));
+    // The first interrupt prints the summary and exits 1; send the second while
+    // that shutdown is still in flight so it is counted as a double interrupt.
+    thread::sleep(Duration::from_millis(20));
     session.send_bytes(b"\x03");
     assert_eq!(
         session.wait_exit(Duration::from_secs(5)),
