@@ -76,6 +76,18 @@ jobs:
           cd dist
           sha256sum -- *.tar.gz > SHA256SUMS
 
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.101.0
+
+      - name: Publish to crates.io
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/**/*
