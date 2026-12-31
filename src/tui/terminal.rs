@@ -14,6 +14,8 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
@@ -155,7 +157,11 @@ pub fn run_tui(
             .draw(|frame| {
                 let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
                     .split(frame.area());
-                frame.render_widget(Paragraph::new(header.as_str()), chunks[0]);
+                let header_line = Line::from(Span::styled(
+                    header.as_str(),
+                    Style::default().fg(Color::DarkGray),
+                ));
+                frame.render_widget(Paragraph::new(header_line), chunks[0]);
                 frame.render_widget(Paragraph::new(text), chunks[1]);
             })
             .is_err()

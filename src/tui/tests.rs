@@ -527,8 +527,7 @@ fn header_shows_run_id_counters_and_spec_path() {
     results.insert("bad".to_string(), task("bad", TaskStatus::Failed, vec![]));
 
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
-    assert!(header.starts_with("\x1b[90m"), "{header:?}");
-    assert!(header.ends_with("\x1b[0m"), "{header:?}");
+    assert!(!header.contains('\x1b'), "{header:?}");
     assert!(header.contains("run run-123"), "{header:?}");
     assert!(header.contains("[2/4]"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
@@ -540,10 +539,8 @@ fn header_omits_spec_path_when_it_does_not_fit() {
     results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
 
     let header = build_header(&results, "run-123", "/tmp/a-much-longer-spec-path.toml", 40);
-    let plain = header
-        .strip_prefix("\x1b[90m")
-        .and_then(|text| text.strip_suffix("\x1b[0m"))
-        .expect("greyed header");
+    assert!(!header.contains('\x1b'), "{header:?}");
+    let plain = header;
     assert!(
         !plain.contains("/tmp/a-much-longer-spec-path.toml"),
         "{plain:?}"

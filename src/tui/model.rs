@@ -103,9 +103,10 @@ fn task_line(
     with_timer(&base, &timer, width)
 }
 
-/// Build the greyed-out header line: run id, finished/total counter, and the
-/// spec path when it fits the terminal width. Finished tasks are succeeded or
-/// skipped; running, failed, and pending tasks are not counted.
+/// Build the header text: run id, finished/total counter, and the spec path
+/// when it fits the terminal width. The terminal renders it in a grey span.
+/// Finished tasks are succeeded or skipped; running, failed, and pending tasks
+/// are not counted.
 pub fn build_header(
     results: &IndexMap<String, TaskResult>,
     run_id: &str,
@@ -126,7 +127,7 @@ pub fn build_header(
             header = with_path;
         }
     }
-    paint(DIM, &header)
+    header
 }
 
 fn command_line(command: &crate::exec::CommandResult, width: usize) -> String {
