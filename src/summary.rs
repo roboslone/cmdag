@@ -75,9 +75,33 @@ fn gray_spans(spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
         .collect()
 }
 
+fn task_counter(result: &TaskResult) -> Option<String> {
+    let total = result.all_commands.len();
+    if total == 0
+        || !matches!(
+            result.status,
+            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Running
+        )
+    {
+        return None;
+    }
+    let completed = match result.status {
+        TaskStatus::Succeeded => total,
+        TaskStatus::Failed | TaskStatus::Running => result
+            .commands
+            .iter()
+            .filter(|command| command.code == 0)
+            .count()
+            .min(total),
+        TaskStatus::Pending | TaskStatus::Skipped => 0,
+    };
+    Some(format!("[{}/{}]", completed, total))
+}
+
 fn task_line(
     result: &TaskResult,
     name_pad_width: usize,
+    counter_width: usize,
     failed_title: bool,
     timer_width: usize,
 ) -> Line<'static> {
@@ -90,6 +114,15 @@ fn task_line(
         Span::styled(marker.to_string(), Style::default().fg(color)),
         Span::raw(" "),
     ];
+    match task_counter(result) {
+        Some(counter) => {
+            let pad = " ".repeat(counter_width.saturating_sub(counter.chars().count()));
+            spans.push(Span::raw(pad));
+            spans.push(gray(counter));
+        }
+        None => spans.push(Span::raw(" ".repeat(counter_width))),
+    }
+    spans.push(Span::raw(" "));
     let padded_name = format!("{:<name_pad_width$}", result.name);
     spans.extend(parse_ansi(&padded_name));
     spans.push(Span::raw(" "));
@@ -167,12 +200,6 @@ fn build_summary(
     show_tree: bool,
     header: &str,
 ) -> Text<'static> {
-    let task_width = order
-        .iter()
-        .filter_map(|name| results.get(name))
-        .map(|result| result.name.chars().count())
-        .max()
-        .unwrap_or(0);
     let max_command_width = if show_tree {
         results
             .values()
@@ -183,10 +210,23 @@ fn build_summary(
     } else {
         0
     };
-    let content_width = task_width.max(max_command_width + 4) + 3 + SUMMARY_TIMER_WIDTH;
+    let name_width = order
+        .iter()
+        .filter_map(|name| results.get(name))
+        .map(|result| result.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let counter_width = order
+        .iter()
+        .filter_map(|name| results.get(name).and_then(task_counter))
+        .map(|counter| counter.chars().count())
+        .max()
+        .unwrap_or(0);
+    let content_head_width = (counter_width + name_width + 4).max(max_command_width + 7);
+    let content_width = content_head_width + SUMMARY_TIMER_WIDTH;
     let summary_width = header.chars().count().max(content_width);
     let head_width = summary_width - SUMMARY_TIMER_WIDTH;
-    let name_pad_width = head_width - 3;
+    let name_pad_width = head_width - counter_width - 4;
     let command_pad_width = head_width - 7;
     let mut lines: Vec<Line<'static>> = Vec::new();
     if !header.is_empty() {
@@ -206,6 +246,7 @@ fn build_summary(
         lines.push(task_line(
             result,
             name_pad_width,
+            counter_width,
             false,
             SUMMARY_TIMER_WIDTH,
         ));
@@ -227,7 +268,13 @@ fn build_summary(
     if !failed.is_empty() {
         lines.push(Line::default());
         for result in failed {
-            lines.push(task_line(result, name_pad_width, true, SUMMARY_TIMER_WIDTH));
+            lines.push(task_line(
+                result,
+                name_pad_width,
+                counter_width,
+                true,
+                SUMMARY_TIMER_WIDTH,
+            ));
             if show_tree {
                 lines.extend(command_lines(
                     result,
@@ -481,6 +528,79 @@ mod tests {
             "{text:?}"
         );
         assert!(!text.contains("run run-123"), "{text:?}");
+    }
+
+    #[test]
+    fn summary_renders_counters_for_succeeded_and_failed() {
+        let header = "[3/5] run-123 /tmp/spec.toml";
+        let mut results = IndexMap::new();
+        results.insert(
+            "ok".to_string(),
+            task_exact(
+                "ok",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+                Duration::from_secs(1),
+            ),
+        );
+        results.insert(
+            "bad".to_string(),
+            task_exact(
+                "bad",
+                TaskStatus::Failed,
+                vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
+                Duration::from_secs(1),
+            ),
+        );
+        results.insert(
+            "skip".to_string(),
+            task(
+                "skip",
+                TaskStatus::Skipped,
+                vec![command(0, "echo skip", &[])],
+            ),
+        );
+        results.insert(
+            "worker".to_string(),
+            task_exact(
+                "worker",
+                TaskStatus::Running,
+                vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
+                Duration::from_secs(1),
+            ),
+        );
+        results.insert(
+            "pending".to_string(),
+            task("pending", TaskStatus::Pending, vec![]),
+        );
+        let order = ["ok", "bad", "worker", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        let line_for = |name: &str| {
+            stripped
+                .iter()
+                .find(|line| line.contains(name))
+                .expect("task line")
+                .clone()
+        };
+
+        let ok = line_for("ok");
+        let bad = line_for("bad");
+        let skip = line_for("skip");
+        let pending = line_for("pending");
+        let worker = line_for("worker");
+        assert!(ok.contains("[2/2]"), "ok: {ok:?}");
+        assert!(bad.contains("[1/2]"), "bad: {bad:?}");
+        assert!(worker.contains("[1/2]"), "worker: {worker:?}");
+        assert!(!skip.contains('['), "skip: {skip:?}");
+        assert!(!pending.contains('['), "pending: {pending:?}");
+        assert!(text.contains("\x1b[90m[2/2]\x1b[0m"), "{text:?}");
+        assert!(text.contains("\x1b[90m[1/2]\x1b[0m"), "{text:?}");
     }
 
     #[test]

@@ -82,7 +82,7 @@ fn task_counter(result: &TaskResult, completed: usize) -> Option<String> {
     if total == 0
         || !matches!(
             result.status,
-            TaskStatus::Succeeded | TaskStatus::Skipped | TaskStatus::Failed | TaskStatus::Running
+            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Running
         )
     {
         return None;

@@ -180,8 +180,8 @@ fn pending_and_skipped_commands_follow_status() {
         .find(|line| line.contains("skipped"))
         .expect("skipped task");
     assert!(
-        skipped_task.contains("[0/2] skipped"),
-        "skipped task should keep its counter: {skipped_task:?}"
+        !skipped_task.contains('['),
+        "skipped task should not have a counter: {skipped_task:?}"
     );
     assert!(!stripped
         .iter()
@@ -350,7 +350,7 @@ fn counters_reflect_completed_commands_and_zero_command_tasks() {
 }
 
 #[test]
-fn counters_keep_slots_for_finished_and_failed() {
+fn counters_keep_slots_for_succeeded_failed_and_running() {
     let mut results = IndexMap::new();
     results.insert(
         "ok".to_string(),
@@ -405,14 +405,6 @@ fn counters_keep_slots_for_finished_and_failed() {
     let lines = build_lines(&order, &results, true, false, 80);
     let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
 
-    for name in ["ok", "skipped"] {
-        let task = stripped
-            .iter()
-            .find(|line| line.contains(name))
-            .expect("task");
-        assert!(task.contains('['), "{name} should have a counter: {task:?}");
-    }
-
     let pending = stripped
         .iter()
         .find(|line| line.contains("pending"))
@@ -432,7 +424,10 @@ fn counters_keep_slots_for_finished_and_failed() {
         .iter()
         .find(|line| line.contains("skipped"))
         .expect("skipped task");
-    assert!(skipped.contains("[0/2] skipped"), "skipped: {skipped:?}");
+    assert!(
+        !skipped.contains('['),
+        "skipped task should not have a counter: {skipped:?}"
+    );
 
     let run = stripped
         .iter()
