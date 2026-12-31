@@ -23,9 +23,11 @@ use crate::exec::{
 use crate::spec::Spec;
 use crate::summary;
 
-/// ~30 fps cap for animation/redraw. Rows are diffed, so the cap is about
-/// animation smoothness; the full clear happens only on the first frame/resize.
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+/// 10 fps cap for animation/redraw. 30 fps tripled SSH update traffic for
+/// little visual gain; 100ms matches the one-decimal timer ticks and keeps
+/// the spinner smooth without flooding high-latency links. The full clear
+/// happens only on the first frame/resize.
+const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 
 const GREEN: &str = "32";
 const YELLOW: &str = "33";
@@ -370,6 +372,12 @@ struct DrawPlan {
     clears: Vec<usize>,
 }
 
+/// A transient empty snapshot must not wipe the screen; keep the last frame.
+/// A forced full redraw (initial/resize) still wins.
+fn should_skip_empty_frame(previous: &[String], current: &[String], force_full: bool) -> bool {
+    !force_full && !previous.is_empty() && current.is_empty()
+}
+
 fn plan_draw(previous: &[String], current: &[String], force_full: bool) -> DrawPlan {
     let full = force_full || previous.is_empty();
     let updates = current
@@ -457,8 +465,16 @@ pub fn run_tui(
             .iter()
             .map(|line| fit_line(line, width))
             .collect();
-        let plan = plan_draw(&last_visible, &visible, full_redraw);
+        let skip_empty = should_skip_empty_frame(&last_visible, &visible, full_redraw);
+        let plan = if skip_empty {
+            None
+        } else {
+            Some(plan_draw(&last_visible, &visible, full_redraw))
+        };
         let drawn = (|| -> io::Result<()> {
+            let Some(plan) = plan.as_ref() else {
+                return Ok(());
+            };
             if plan.full {
                 execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
                 for (idx, line) in visible.iter().enumerate() {
@@ -489,7 +505,7 @@ pub fn run_tui(
             stdout.flush()
         })();
 
-        if drawn.is_ok() {
+        if drawn.is_ok() && plan.is_some() {
             last_visible = visible;
             full_redraw = false;
         }
@@ -1105,6 +1121,16 @@ mod tests {
 
         let forced = plan_draw(&previous, &previous, true);
         assert!(forced.full);
+    }
+
+    #[test]
+    fn skips_transient_empty_frames_but_not_forced_redraws() {
+        let previous = vec!["row".to_string()];
+        let empty: Vec<String> = vec![];
+        assert!(should_skip_empty_frame(&previous, &empty, false));
+        assert!(!should_skip_empty_frame(&previous, &empty, true));
+        assert!(!should_skip_empty_frame(&[], &[], false));
+        assert!(!should_skip_empty_frame(&previous, &previous, false));
     }
 
     #[test]
