@@ -23,10 +23,10 @@ use crate::exec::{
 use crate::spec::Spec;
 use crate::summary;
 
-/// 10 fps cap for animation/redraw. 30 fps tripled SSH update traffic for
-/// little visual gain; 100ms matches the one-decimal timer ticks and keeps
-/// the spinner smooth without flooding high-latency links. The full clear
-/// happens only on the first frame/resize.
+/// 10 fps loop for input/timer changes. The running marker is static (no
+/// per-frame spinner changes), and rows are written full-width with trailing
+/// spaces (no per-row clear) so slow/SSH terminals don't flash blank rows or
+/// flood the link.
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
 
 const GREEN: &str = "32";
@@ -359,6 +359,17 @@ fn fit_line(line: &str, width: usize) -> String {
     out
 }
 
+/// Pad a pre-colored line to the full width with trailing spaces so writing it
+/// overwrites the old row without a clear/blank flash.
+fn pad_to_width(line: &str, width: usize) -> String {
+    let pad = width.saturating_sub(visible_width(line));
+    if pad == 0 {
+        line.to_string()
+    } else {
+        format!("{line}{}", " ".repeat(pad))
+    }
+}
+
 /// Index of the live command line, used to keep it in view.
 fn live_line_index(lines: &[String], current: &IndexMap<String, LiveCommand>) -> Option<usize> {
     let live = current.values().last()?;
@@ -438,7 +449,7 @@ pub fn run_tui(
     let mut show_output = initial_show_output;
     let mut offset = 0usize;
     let mut follow = true;
-    let mut spinner_frame = 0usize;
+    let spinner_frame = 0usize;
     let mut last_visible: Vec<String> = Vec::new();
     let mut full_redraw = true;
     let exit_code: i32 = loop {
@@ -485,28 +496,23 @@ pub fn run_tui(
             if plan.full {
                 execute!(stdout, MoveTo(0, 0), Clear(ClearType::All))?;
                 for (idx, line) in visible.iter().enumerate() {
-                    execute!(
-                        stdout,
-                        MoveTo(0, u16::try_from(idx).expect("row fits u16")),
-                        Clear(ClearType::UntilNewLine)
-                    )?;
-                    write!(stdout, "{line}")?;
+                    execute!(stdout, MoveTo(0, u16::try_from(idx).expect("row fits u16")))?;
+                    write!(stdout, "{}", pad_to_width(line, width))?;
                 }
             } else {
                 for (idx, line) in &plan.updates {
                     execute!(
                         stdout,
-                        MoveTo(0, u16::try_from(*idx).expect("row fits u16")),
-                        Clear(ClearType::UntilNewLine)
+                        MoveTo(0, u16::try_from(*idx).expect("row fits u16"))
                     )?;
-                    write!(stdout, "{line}")?;
+                    write!(stdout, "{}", pad_to_width(line, width))?;
                 }
                 for row in &plan.clears {
                     execute!(
                         stdout,
-                        MoveTo(0, u16::try_from(*row).expect("row fits u16")),
-                        Clear(ClearType::UntilNewLine)
+                        MoveTo(0, u16::try_from(*row).expect("row fits u16"))
                     )?;
+                    write!(stdout, "{}", " ".repeat(width))?;
                 }
             }
             stdout.flush()
@@ -523,8 +529,6 @@ pub fn run_tui(
         if let Ok(code) = code_rx.try_recv() {
             break code;
         }
-
-        spinner_frame = spinner_frame.wrapping_add(1);
 
         if event::poll(FRAME_INTERVAL).unwrap_or(false) {
             match event::read() {
