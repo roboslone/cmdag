@@ -281,7 +281,7 @@ fn tui_live_header_shows_counters() {
     );
     let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "slow");
     assert!(
-        session.wait_for_live(&[b"slow", b"completed 1"], Duration::from_secs(5)),
+        session.wait_for_live(&[b"slow", b"[1/2]"], Duration::from_secs(5)),
         "header counters missing:\n{}",
         dump(&session)
     );

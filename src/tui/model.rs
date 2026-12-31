@@ -103,7 +103,7 @@ fn task_line(
     with_timer(&base, &timer, width)
 }
 
-/// Build the greyed-out header line: run id, finished-task counters, and the
+/// Build the greyed-out header line: run id, finished/total counter, and the
 /// spec path when it fits the terminal width. Finished tasks are succeeded or
 /// skipped; running, failed, and pending tasks are not counted.
 pub fn build_header(
@@ -112,15 +112,12 @@ pub fn build_header(
     spec_path: &str,
     width: usize,
 ) -> String {
-    let completed = results
+    let finished = results
         .values()
-        .filter(|result| matches!(result.status, TaskStatus::Succeeded))
+        .filter(|result| matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped))
         .count();
-    let skipped = results
-        .values()
-        .filter(|result| matches!(result.status, TaskStatus::Skipped))
-        .count();
-    let mut header = format!("run {run_id} · completed {completed} · skipped {skipped}");
+    let total = results.len();
+    let mut header = format!("run {run_id} [{finished}/{total}]");
     if visible_width(&header) > width {
         header = fit_line(&header, width);
     } else {
