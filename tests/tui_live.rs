@@ -335,7 +335,7 @@ fn tui_live_spinner_animates() {
         "no live frame:\n{}",
         dump(&session)
     );
-    let braille: Vec<char> = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏".chars().collect();
+    let braille: Vec<char> = "⠈⠐⠂⠁⠁⠂⠐⠈".chars().collect();
     let start = Instant::now();
     let mut glyphs: Vec<char> = Vec::new();
     while start.elapsed() < Duration::from_secs(2) {
@@ -700,7 +700,7 @@ fn tui_summary_replaces_inline_block() {
 
     let screen = session.screen();
     assert!(
-        !["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        !["⠈", "⠐", "⠂", "⠁", "⠁", "⠂", "⠐", "⠈"]
             .iter()
             .any(|glyph| screen.contains(glyph)),
         "stale live block/spinner left after summary:\n{screen}"

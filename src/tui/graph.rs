@@ -28,7 +28,8 @@ const OUTPUT_INDENT: usize = 4;
 pub(crate) const OUTPUT_TAIL_LINES: usize = 4;
 const FAIL_BLOCK_INDENT: usize = 4;
 
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+// 8-frame arc used for running tasks.
+const SPINNER: [&str; 8] = ["⠈", "⠐", "⠂", "⠁", "⠁", "⠂", "⠐", "⠈"];
 
 /// Whether failed-command output is part of the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

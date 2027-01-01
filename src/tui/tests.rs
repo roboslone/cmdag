@@ -370,7 +370,7 @@ fn tree_shows_pending_commands_and_completed_counter() {
         .iter()
         .find(|line| line.contains("echo two"))
         .expect("two");
-    assert!(two.starts_with("    ⠋ echo two"), "two: {two:?}");
+    assert!(two.starts_with("    ⠈ echo two"), "two: {two:?}");
 
     let three = stripped
         .iter()
@@ -700,8 +700,15 @@ fn running_marker_animates_across_frames() {
         })
         .collect();
 
-    assert!(frames[0].contains("⠋"), "frame 0: {}", frames[0]);
-    assert!(frames[1].contains("⠙"), "frame 1: {}", frames[1]);
+    const FRAMES: [&str; 8] = ["⠈", "⠐", "⠂", "⠁", "⠁", "⠂", "⠐", "⠈"];
+    for (index, frame) in FRAMES.iter().enumerate() {
+        assert!(
+            frames[index].contains(frame),
+            "frame {index}: {}",
+            frames[index]
+        );
+    }
+    assert_eq!(frames[0], frames[8], "spinner should repeat after 8 frames");
     assert_ne!(frames[0], frames[1]);
 }
 
