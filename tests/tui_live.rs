@@ -519,7 +519,9 @@ fn tui_tree_shows_completed_commands_of_finished_tasks() {
 
 #[test]
 fn tui_ctrl_c_interrupts_run_and_prints_summary() {
-    let dir = TempDir::new().unwrap();
+    // /tmp keeps the spec path short enough for the 100-column header on
+    // macOS, where TempDir's default path under /var/folders is long.
+    let dir = TempDir::new_in("/tmp").unwrap();
     let spec = write_spec(
         &dir,
         "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo start; sleep 10\"]\n",
@@ -578,7 +580,9 @@ fn tui_default_prints_failure_summary_in_primary_output() {
 
 #[test]
 fn tui_alternate_screen_opt_in_still_switches_screens() {
-    let dir = TempDir::new().unwrap();
+    // /tmp keeps the spec path short enough for the 100-column header on
+    // macOS, where TempDir's default path under /var/folders is long.
+    let dir = TempDir::new_in("/tmp").unwrap();
     let spec = write_spec(&dir, "[tasks.work]\ncmd = \"sleep 2\"\n");
     let mut session = TuiSession::spawn_alternate(&spec, &dir.path().join("logs"), "work");
 
