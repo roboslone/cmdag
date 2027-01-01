@@ -103,9 +103,8 @@ docker run --rm \
     GitHub release has all assets plus `SHA256SUMS`. If it fails, read the run
     annotation/log, fix the workflow/commit, and re-run or cut a new version.
 
-At the time of writing, `v0.1.12` is released and `main` includes the release
-workflow fix (`ecc721c`); the next patch would be `0.1.13`. Check
-`Cargo.toml`/crates.io before choosing a number.
+At the time of writing, `v0.1.13` is released; the next patch would be
+`0.1.14`. Check `Cargo.toml`/crates.io before choosing a number.
 
 ## What CI does, and what the agent must not do
 
