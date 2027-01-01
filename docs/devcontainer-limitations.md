@@ -7,6 +7,11 @@ and clippy, `WORKDIR /workspace`, image tag `cmdag-dev:latest`).
 This environment has no `devcontainer` CLI and no VS Code server, so everything
 is run with plain `docker` using that image.
 
+For the end-to-end feature/release workflow (devcontainer, tests, commit,
+version, tag, push, what CI does, and release pitfalls), see
+[dev-workflow.md](dev-workflow.md). This file focuses on Docker-specific
+limitations.
+
 ## Canonical commands
 
 One-shot, no state:
@@ -42,9 +47,9 @@ the repo root, as the Dockerfile comment says):
 docker build -f .devcontainer/Dockerfile -t cmdag-dev .
 ```
 
-Verified baseline at `55a0850`: `cargo fmt --check`, `cargo clippy --all-targets
--- -D warnings`, and all 128 tests pass (44 unit, 21 cli, 25 exec, 17 tui_live,
-21 validate) with the commands above.
+Verified baseline at `ecc721c` (current main): `cargo fmt --check`,
+`cargo clippy --all-targets -- -D warnings`, and all 149 tests pass (60 unit,
+21 cli, 25 exec, 22 tui_live, 21 validate) with the commands above.
 
 ## Limitations
 
