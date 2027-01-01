@@ -952,13 +952,13 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
             "[tasks.t{i}]\ncmd = [\"echo t{i}-c1\", \"echo t{i}-c2\", \"echo t{i}-c3\"]\n\n"
         ));
     }
-    body.push_str("[tasks.t13]\ncmd = [\"echo bottom-done\", \"sleep 5\"]\n");
+    body.push_str("[tasks.t13]\ncmd = [\"echo bottom-done\", \"sleep 300\"]\n");
     let spec = write_spec(&dir, &body);
     let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
 
     // 13-task tree is tall; t13 is last and still running its second command.
     assert!(
-        session.wait_for_live(&[b"12/13", b"1/2", b"sleep 5"], Duration::from_secs(10)),
+        session.wait_for_live(&[b"12/13", b"1/2", b"sleep 300"], Duration::from_secs(20)),
         "no live frame:\n{}",
         dump(&session)
     );
@@ -966,7 +966,7 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
 
     let before = session.screen();
     assert!(
-        before.contains("echo bottom-done") && before.matches("sleep 5").count() == 1,
+        before.contains("echo bottom-done") && before.matches("sleep 300").count() == 1,
         "unexpected pre-toggle screen:\n{before}"
     );
 
@@ -979,7 +979,7 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
             .lines()
             .filter(|line| !line.trim().is_empty())
             .collect();
-        let sleep_count = screen.matches("sleep 5").count();
+        let sleep_count = screen.matches("sleep 300").count();
         sleep_count == 1
             && non_empty.len() == 15
             && screen.contains("12/13")
