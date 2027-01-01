@@ -326,7 +326,7 @@ fn logs_contain(dir: &Path, needle: &str) -> bool {
 }
 
 #[test]
-fn tui_live_spinner_animates() {
+fn tui_live_eight_dot_spinner_animates() {
     let dir = TempDir::new().unwrap();
     let spec = write_spec(&dir, "[tasks.slow]\ncmd = \"sleep 5\"\n");
     let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "slow");
@@ -335,13 +335,13 @@ fn tui_live_spinner_animates() {
         "no live frame:\n{}",
         dump(&session)
     );
-    let braille: Vec<char> = "⠈⠐⠂⠁⠁⠂⠐⠈".chars().collect();
+    let frames: Vec<char> = "⣾⣷⣯⣟⡿⢿⣽⣻".chars().collect();
     let start = Instant::now();
     let mut glyphs: Vec<char> = Vec::new();
     while start.elapsed() < Duration::from_secs(2) {
         let screen = session.screen();
         for ch in screen.chars() {
-            if braille.contains(&ch) && !glyphs.contains(&ch) {
+            if frames.contains(&ch) && !glyphs.contains(&ch) {
                 glyphs.push(ch);
             }
         }
@@ -700,7 +700,7 @@ fn tui_summary_replaces_inline_block() {
 
     let screen = session.screen();
     assert!(
-        !["⠈", "⠐", "⠂", "⠁", "⠁", "⠂", "⠐", "⠈"]
+        !["⣾", "⣷", "⣯", "⣟", "⡿", "⢿", "⣽", "⣻"]
             .iter()
             .any(|glyph| screen.contains(glyph)),
         "stale live block/spinner left after summary:\n{screen}"

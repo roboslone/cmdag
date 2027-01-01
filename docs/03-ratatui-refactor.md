@@ -22,7 +22,7 @@ the live suite.
 Replace the hand-written crossterm renderer with ratatui, keeping the user-visible
 behavior:
 
-- animated running marker (currently every 4th 100 ms tick, ~2.5 fps);
+- animated 8-dot running marker (flux frames; `⣟` is one frame);
 - task/command tree and compact/non-compact views;
 - show/hide output (`o`/`O`) and tree (`t`/`T`), follow (`g`), scrolling
   (`j`/`k`, PageUp/PageDown, Home/End);
@@ -57,9 +57,9 @@ Ratatui does **not** fix:
 - Flaky timing tests. Live tests still need waits/retries designed carefully; do
   not treat "no `ESC[K` in a capture" as a universal pass/fail assertion.
 
-The current spinner/animation is cheap in concept: a `Frame` model plus ratatui's
-diff. The main work is preserving the current exact layout and test expectations,
-not just replacing `execute!` calls with a widget.
+The current running marker is an 8-dot braille flux animation
+(`⣾ ⣷ ⣯ ⣟ ⡿ ⢿ ⣽ ⣻`); the tick drives it. The main work is preserving the current exact layout
+and test expectations, not just replacing `execute!` calls with a widget.
 
 ## Current behavior to preserve
 
@@ -70,8 +70,8 @@ not just replacing `execute!` calls with a widget.
    the running command; `snapshot()` supplies the final results.
 3. Enables raw mode, enters the alternate screen, hides the cursor, and uses
    `stdout` directly.
-4. Loops every 100 ms (`FRAME_INTERVAL`). `spinner_frame` increments every 4
-   iterations (~2.5 fps). It builds a `Vec<String>` of ANSI-colored lines with
+4. Loops every 100 ms (`FRAME_INTERVAL`). The running marker cycles the 8-dot
+   flux frames; the loop tick advances it. It builds a `Vec<String>` of ANSI-colored lines with
    `build_lines_with_current`, applies `fit_line`/width/truncation, a 16-column
    timer column (`TIMER_WIDTH`), and a 60-character command-label limit.
 5. Computes a row diff with `plan_draw`: full redraw on first/resize, otherwise
@@ -137,8 +137,7 @@ version pair and MSRV against `rust-version = "1.101.0"`. A spike should run
   If preserving ANSI is not required, stripping is simpler and more predictable;
   call this an explicit product decision.
 - **Width/unicode**: the current `visible_width` counts chars, not display cells.
-  Ratatui generally uses unicode width. Braille spinner glyphs are usually width
-  1, but emoji/wide characters in command output can change alignment/truncation.
+  Ratatui generally uses unicode width. Braille glyphs (including the 8-dot flux frames) are usually width 1, but emoji/wide characters in command output can change alignment/truncation.
   Add tests for wide/ambiguous characters if the specs allow them; otherwise note
   the behavior difference.
 - **Timer column**: the fixed 16-column timer is the trickiest parity item.
@@ -159,10 +158,10 @@ version pair and MSRV against `rust-version = "1.101.0"`. A spike should run
   handle autoresize, but verify. Do not rely on the old `plan_draw` semantics.
   Keep a full-redraw flag/terminal clear if needed; ratatui's diff should not
   blank rows on steady-state updates.
-- **Spinner**: keep the 2.5 fps cadence initially (every 4th 100 ms tick) so the
-  UX/frame rate does not change unexpectedly. Ratatui draws every loop or only
-  when dirty; test that the spinner glyph changes and that the rest of the frame
-  is stable. A 10 fps timer and a 2.5 fps spinner can remain distinct concerns.
+- **Running marker**: cycle the 8-dot braille flux frames
+  (`⣾ ⣷ ⣯ ⣟ ⡿ ⢿ ⣽ ⣻`); `⣟` is one frame. Ratatui draws every loop or only
+  when dirty; test that the glyph changes and that the rest of the frame is
+  stable. A 10 fps timer and a 2.5 fps spinner can remain distinct concerns.
 
 ## Terminal lifecycle, input, and signals
 
@@ -298,7 +297,7 @@ Observed/current constraints:
    - Record build/test times and any dependency/toolchain issues.
 2. **Terminal lifecycle/event loop**
    - Add terminal setup/restore/guard, event loop, resize, input, spinner tick,
-     error/exit paths; keep the engine and plain output unchanged.
+     draw/error paths; keep the engine and plain output unchanged.
    - PTY smoke: startup, first frame, exit codes `0`/`1`/`130`, non-TTY `4`,
      summary after leaving alternate screen, command stdin isolation.
 3. **Port rendering**
@@ -328,9 +327,9 @@ Observed/current constraints:
   assertions, including first frame, live partial output, resize/narrow/small
   viewport/follow, toggles, Ctrl+C `1`, double Ctrl+C `130`, non-TTY `4`, and
   command stdin isolation.
-- The spinner animates; the rest of the frame does not visibly flicker on the
-  same PTY/manual checks; incremental frame output is materially smaller than
-  the current full-row approach in the flicker/perf capture.
+- The 8-dot spinner animates (including `⣟` as one frame); the rest of the frame
+  does not visibly flicker on the same PTY/manual checks; incremental frame output
+  is materially smaller than the current full-row approach in the flicker/perf capture.
 - Task/tree/indent/timer/counter/compact-view behavior matches the current
   binary on representative specs, including ANSI/wide-character cases or an
   explicit documented difference.
