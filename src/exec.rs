@@ -404,6 +404,23 @@ impl Engine {
         self.interrupt.double.load(Ordering::SeqCst)
     }
 
+    /// Stop the run after an external signal (SIGTERM/SIGHUP), terminating the
+    /// process groups of running commands.
+    pub fn interrupt_for_signal(&self, signal: libc::c_int) {
+        let pids: Vec<u32> = self
+            .interrupt
+            .children
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for pgid in pids {
+            unsafe {
+                libc::kill(-(pgid as i32), signal);
+            }
+        }
+        self.interrupt.interrupted.store(true, Ordering::SeqCst);
+    }
+
     pub fn snapshot_live(&self) -> (IndexMap<String, TaskResult>, IndexMap<String, LiveCommand>) {
         let guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
         (guard.results.clone(), guard.current.clone())

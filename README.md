@@ -113,7 +113,8 @@ glob metacharacters or control characters, and are capped at 128 characters.
   TUI-only.
 - Signals: the first SIGINT kills running process groups, stops new work, skips
   pending tasks, and exits 1 (TUI prints the summary; plain prints system
-  messages); a second SIGINT exits 130.
+  messages); a second SIGINT exits 130. SIGTERM/SIGHUP stop the run and exit
+  143/129 without a summary (the TUI restores the terminal).
 
 ## Exit codes
 
@@ -133,16 +134,30 @@ commands, `O` toggles output blocks, arrows/`j`/`k`/PageUp/PageDown/Home/End
 scroll, and `g` returns to the live entry. The default view is minimal (task line
 + running command); tree view shows completed commands for running and finished
 tasks plus pending commands as dim `·` with a blank timer. TUI task titles
-include a completed-command counter for running and failed tasks (`[n/total]`,
+include a completed-command counter for running and failed tasks (`n/total`,
 counting only successfully completed commands; the running command and any
 failed command are not counted, and conditions are not counted). Pending,
 skipped, and succeeded tasks omit the counter; zero-command tasks always omit
-it. The TUI summary's non-tree fail block shows only the failing command; the
-tree summary includes completed commands. Conditions aren't rendered. Output is
+it. In the summary, counters share one width, carry no brackets, and are
+right-aligned in their own column immediately before the timer; skipped/pending
+tasks have no counter and keep their names left-aligned. The TUI summary's
+non-tree fail block shows only the failing command; the tree summary includes
+completed commands. Conditions aren't rendered. Output is
 line-based; a partial line appears when it completes. Ctrl+C: the first press
 interrupts and exits 1 (TUI prints the summary; plain prints system messages);
 a second exits 130. `--ui tui` without a TTY exits 4; non-TTY runs auto-select
 plain and do not print the summary.
+
+By default the TUI runs on the normal screen: a fixed-height inline block
+anchored at the cursor row, immediately after prior content (no blank
+separator). On exit the summary replaces the block at the same row (no blank
+line above the header; no alternate-screen swap);
+`--alternate-screen` opts into the old full-screen alternate-screen TUI. The
+block is capped by the rows below the cursor and reserves the running command's
+output tail when output is on; when the terminal is too small it caps the block
+and scrolls the list internally.
+Ctrl+C: the first press interrupts and exits 1 with the summary; a second exits
+130. SIGTERM/SIGHUP exit 143/129 without a summary and restore the terminal.
 
 ## License
 

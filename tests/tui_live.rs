@@ -24,25 +24,64 @@ struct TuiSession {
 
 impl TuiSession {
     fn spawn(spec: &Path, log_dir: &Path, task: &str) -> Self {
-        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, false)
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            false,
+            None,
+            false,
+        )
     }
 
     fn spawn_show_tree(spec: &Path, log_dir: &Path, task: &str) -> Self {
-        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, true)
+        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, true, None, false)
+    }
+
+    fn spawn_prelude(spec: &Path, log_dir: &Path, task: &str, prelude: &str) -> Self {
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            false,
+            Some(prelude),
+            false,
+        )
+    }
+
+    fn spawn_alternate(spec: &Path, log_dir: &Path, task: &str) -> Self {
+        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, false, None, true)
     }
 
     fn spawn_size(spec: &Path, log_dir: &Path, task: Option<&str>, cols: u16, rows: u16) -> Self {
-        Self::spawn_inner(spec, log_dir, task, cols, rows, false, false)
+        Self::spawn_inner(spec, log_dir, task, cols, rows, false, false, None, false)
     }
 
     fn spawn_serial(spec: &Path, log_dir: &Path) -> Self {
-        Self::spawn_inner(spec, log_dir, Some("*"), 100, 10, true, false)
+        Self::spawn_inner(spec, log_dir, Some("*"), 100, 10, true, false, None, false)
     }
 
     fn spawn_serial_size(spec: &Path, log_dir: &Path, rows: u16) -> Self {
-        Self::spawn_inner(spec, log_dir, Some("*"), 100, rows, true, false)
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some("*"),
+            100,
+            rows,
+            true,
+            false,
+            None,
+            false,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_inner(
         spec: &Path,
         log_dir: &Path,
@@ -51,6 +90,8 @@ impl TuiSession {
         rows: u16,
         serial: bool,
         cli_show_tree: bool,
+        prelude: Option<&str>,
+        alternate_screen: bool,
     ) -> Self {
         let mut args = vec![
             env!("CARGO_BIN_EXE_cmdag").to_string(),
@@ -69,6 +110,9 @@ impl TuiSession {
             args.push("--concurrency".to_string());
             args.push("1".to_string());
         }
+        if alternate_screen {
+            args.push("--alternate-screen".to_string());
+        }
         if let Some(task) = task {
             args.push(task.to_string());
         }
@@ -85,10 +129,19 @@ impl TuiSession {
                     ws_ypixel: 0,
                 };
                 unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &window) };
-                let _ = Command::new(&args[0])
-                    .args(&args[1..])
-                    .env("TERM", "xterm-256color")
-                    .exec();
+                let _ = match prelude {
+                    Some(prelude) => Command::new("/bin/sh")
+                        .arg("-c")
+                        .arg(format!("{prelude}; exec \"$0\" \"$@\""))
+                        .arg(&args[0])
+                        .args(&args[1..])
+                        .env("TERM", "xterm-256color")
+                        .exec(),
+                    None => Command::new(&args[0])
+                        .args(&args[1..])
+                        .env("TERM", "xterm-256color")
+                        .exec(),
+                };
                 std::process::exit(127);
             }
             Fork::Parent(pid, master) => {
@@ -99,13 +152,32 @@ impl TuiSession {
                 let reader = thread::spawn(move || {
                     let mut master = master;
                     let mut buffer = [0u8; 8192];
+                    let mut parser = vt100::Parser::new(rows, cols, 0);
+                    // The inline UI asks the terminal for its cursor position
+                    // (DSR, ESC[6n). Answer it from the virtual screen so the
+                    // block anchors below the prelude output in tests.
+                    let mut pending_dsr: Vec<u8> = Vec::new();
                     loop {
                         match master.read(&mut buffer) {
                             Ok(0) | Err(_) => break,
-                            Ok(count) => reader_output
-                                .lock()
-                                .unwrap()
-                                .extend_from_slice(&buffer[..count]),
+                            Ok(count) => {
+                                let chunk = &buffer[..count];
+                                parser.process(chunk);
+                                pending_dsr.extend_from_slice(chunk);
+                                if let Some(pos) = pending_dsr
+                                    .windows(4)
+                                    .position(|window| window == b"\x1b[6n")
+                                {
+                                    let (row, col) = parser.screen().cursor_position();
+                                    let response = format!("\x1b[{};{}R", row + 1, col + 1);
+                                    let _ = master.write_all(response.as_bytes());
+                                    pending_dsr.drain(..=pos + 3);
+                                }
+                                if pending_dsr.len() > 32 {
+                                    pending_dsr.drain(0..pending_dsr.len() - 32);
+                                }
+                                reader_output.lock().unwrap().extend_from_slice(chunk);
+                            }
                         }
                     }
                 });
@@ -190,6 +262,17 @@ impl TuiSession {
 
     fn send_bytes(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).expect("write to pty");
+    }
+
+    /// True when the PTY line discipline is back in canonical/echoed mode
+    /// (raw mode disabled). Used to prove signal cleanup restored the tty.
+    fn terminal_restored(&self) -> bool {
+        let mut tattr: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(self.master.as_raw_fd(), &mut tattr) } != 0 {
+            return false;
+        }
+        let flags = libc::ICANON | libc::ECHO | libc::ISIG;
+        tattr.c_lflag & flags == flags
     }
 }
 
@@ -457,18 +540,174 @@ fn tui_ctrl_c_interrupts_run_and_prints_summary() {
         dump(&session)
     );
     let output = dump(&session);
+    assert!(
+        !output.contains("\x1b[?1049h") && !output.contains("\x1b[?1049l"),
+        "default TUI path switched screens:\n{output}"
+    );
+    assert!(
+        output.contains("[0/1]"),
+        "summary header counter missing after TUI exit:\n{output}"
+    );
+    assert!(
+        output.contains(&spec.display().to_string()),
+        "summary header spec path missing after TUI exit:\n{output}"
+    );
+    assert!(
+        output.contains("Code: ") && output.contains("Log: "),
+        "summary fail block missing after TUI exit:\n{output}"
+    );
+}
+
+#[test]
+fn tui_default_prints_failure_summary_in_primary_output() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(&dir, "[tasks.fail]\ncmd = \"echo nope; exit 3\"\n");
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "fail");
+
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+    let output = dump(&session);
+    assert!(
+        !output.contains("\x1b[?1049h") && !output.contains("\x1b[?1049l"),
+        "default TUI path switched screens:\n{output}"
+    );
+    assert!(
+        output.contains("Code: 3") && output.contains("Log: "),
+        "failure summary missing from primary output:\n{output}"
+    );
+}
+
+#[test]
+fn tui_alternate_screen_opt_in_still_switches_screens() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(&dir, "[tasks.work]\ncmd = \"sleep 2\"\n");
+    let mut session = TuiSession::spawn_alternate(&spec, &dir.path().join("logs"), "work");
+
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+    let output = dump(&session);
+    assert!(
+        output.contains("\x1b[?1049h") && output.contains("\x1b[?1049l"),
+        "alternate-screen opt-in did not switch screens:\n{output}"
+    );
     let tail = output.rsplit("\x1b[?1049l").next().unwrap_or(&output);
     assert!(
-        tail.contains("[0/1]"),
-        "summary header counter missing after TUI exit:\n{tail}"
+        tail.contains("[1/1]") && tail.contains(&spec.display().to_string()),
+        "summary missing after leaving the alternate screen:\n{tail}"
+    );
+}
+
+#[test]
+fn tui_toggle_output_keeps_failed_output_visible() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = false\n\n[tasks.work]\ncmd = [\"echo ok\", \"echo EXPECTED-FAIL-OUTPUT; exit 3\"]\n\n[tasks.hold]\ncmd = \"sleep 4\"\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
+
+    // Let the failing task finish while hold keeps the process alive.
+    assert!(
+        session.wait_for_live(&[b"sleep 4"], Duration::from_secs(8)),
+        "hold task not visible:\n{}",
+        session.screen()
+    );
+    thread::sleep(Duration::from_millis(1000));
+    // Leave follow so the failed task at the top is visible even though the
+    // block height is fixed and live output is toggled off.
+    session.send_bytes(b"\x1b[H");
+    assert!(
+        session.wait_for_live(&[b"EXPECTED-FAIL-OUTPUT"], Duration::from_secs(3)),
+        "failed output not visible with show-output=false:\n{}",
+        session.screen()
+    );
+
+    // Toggling live output on/off must not hide failed-command output.
+    session.send_bytes(b"o");
+    thread::sleep(Duration::from_millis(200));
+    session.send_bytes(b"o");
+    thread::sleep(Duration::from_millis(200));
+    let screen = session.screen();
+    assert!(
+        screen.contains("EXPECTED-FAIL-OUTPUT"),
+        "failed output disappeared after o/O toggle:\n{screen}"
+    );
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn tui_sigterm_cleans_up_without_summary() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo start; sleep 30 # SIG-CANARY\"]\n",
+    );
+    let mut session = TuiSession::spawn_prelude(
+        &spec,
+        &dir.path().join("logs"),
+        "work",
+        "printf 'PRIOR-CONTENT\\n'",
+    );
+
+    assert!(
+        session.wait_for_live(&[b"SIG-CANARY"], Duration::from_secs(8)),
+        "live frame not seen before SIGTERM:\n{}",
+        dump(&session)
+    );
+
+    assert_eq!(
+        unsafe { libc::kill(session.child_pid, libc::SIGTERM) },
+        0,
+        "send SIGTERM"
+    );
+    assert_eq!(
+        session.wait_exit(Duration::from_secs(10)),
+        Some(143),
+        "SIGTERM should exit 143 without a summary:\n{}",
+        dump(&session)
+    );
+
+    let screen = session.screen();
+    assert!(
+        screen.contains("PRIOR-CONTENT"),
+        "prior content lost on SIGTERM:\n{screen}"
     );
     assert!(
-        tail.contains(&spec.display().to_string()),
-        "summary header spec path missing after TUI exit:\n{tail}"
+        !screen.contains("SIG-CANARY"),
+        "TUI block not cleared on SIGTERM:\n{screen}"
     );
     assert!(
-        !tail.contains("run "),
-        "summary header still prefixed with run:\n{tail}"
+        session.terminal_restored(),
+        "terminal not restored (raw mode still enabled) after SIGTERM"
+    );
+}
+
+#[test]
+fn tui_summary_replaces_inline_block() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo one; sleep 1; echo two; exit 3\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"echo one"], Duration::from_secs(8)),
+        "live frame not seen:\n{}",
+        dump(&session)
+    );
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+
+    let screen = session.screen();
+    assert!(
+        !["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            .iter()
+            .any(|glyph| screen.contains(glyph)),
+        "stale live block/spinner left after summary:\n{screen}"
+    );
+    assert!(
+        screen.contains("Code: 3") && screen.contains("Log:"),
+        "summary not in place of the block:\n{screen}"
     );
 }
 

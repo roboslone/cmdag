@@ -113,6 +113,7 @@ fn run() -> AppResult<i32> {
                     execution,
                     options.show_tree,
                     options.show_output,
+                    cli.alternate_screen,
                 ));
             }
 

@@ -1,31 +1,89 @@
 //! Terminal setup, the event loop, input handling, and exit codes.
+//!
+//! The default is the normal screen: a fixed-height inline block anchored below
+//! the cursor, with the alternate screen available only through
+//! `--alternate-screen`.
 
 use std::io::{self, IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::cursor::{Hide, Show};
+use indexmap::IndexMap;
+
+use crossterm::cursor::{position as cursor_position, Hide, MoveTo, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, size, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, size, Clear, ClearType, EnterAlternateScreen,
+    LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ratatui::Terminal;
+use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use super::model::{build_header, build_lines_with_current, fit_line, live_line_index};
+use super::model::{
+    build_header, build_lines_with_current, fit_line, live_line_index, structural_max,
+    OUTPUT_TAIL_LINES,
+};
 use super::render::to_text;
-use crate::exec::{self, Engine, ExecutionOptions};
+use crate::exec::{self, Engine, ExecutionOptions, TaskResult, TaskStatus};
 use crate::spec::Spec;
 use crate::summary;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
+/// How long startup waits for the engine to publish a non-pending task so the
+/// initial block reserves live lines that are actually in use.
+const STARTUP_SETTLE: Duration = Duration::from_millis(50);
+
+static SIGTERM_RECEIVED: AtomicBool = AtomicBool::new(false);
+static SIGHUP_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+/// Async-signal-safe handler: only sets a flag. The loop notices it and runs
+/// the normal cleanup path (no summary, exit 128+n).
+unsafe extern "C" fn note_signal(sig: libc::c_int) {
+    match sig {
+        libc::SIGTERM => {
+            SIGTERM_RECEIVED.store(true, Ordering::SeqCst);
+        }
+        libc::SIGHUP => {
+            SIGHUP_RECEIVED.store(true, Ordering::SeqCst);
+        }
+        _ => {}
+    }
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            note_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(libc::SIGHUP, note_signal as *const () as libc::sighandler_t);
+    }
+}
+
+fn restore_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
+    }
+}
+
+type TuiTerminal = Terminal<CrosstermBackend<io::Stdout>>;
+
+/// Which terminal UI the process is using.
+enum Screen {
+    /// Opt-in full-screen alternate screen (the pre-refactor behavior).
+    Alternate,
+    /// Default inline block, top-anchored below the cursor.
+    Inline { start_y: u16 },
+}
 
 /// Poll for a second Ctrl+C while the engine is shutting down.
 ///
@@ -62,19 +120,190 @@ fn drain_second_interrupt(timeout: Duration) -> bool {
     }
 }
 
+/// Target inline viewport, scrolling the terminal up when the block would
+/// otherwise be capped by the bottom row.
+///
+/// The block starts below the cursor (`start_y`). If the header plus the
+/// structural height does not fit in the rows below it, scroll up by the
+/// deficit (never past row 0) so the block can grow upward; the prior content
+/// moves into scrollback and the block gets the rows it needs. Returns the
+/// new start row and rect. When the block cannot fit even at row 0 it uses
+/// the full terminal height.
+pub(crate) fn resolve_inline_viewport(
+    start_y: u16,
+    cols: u16,
+    rows: u16,
+    structural: usize,
+) -> (u16, Rect) {
+    let wanted = u16::try_from(structural)
+        .map(|lines| lines.saturating_add(1))
+        .unwrap_or(u16::MAX);
+    let available = rows.saturating_sub(start_y);
+    if wanted <= available {
+        return (start_y, Rect::new(0, start_y, cols, wanted));
+    }
+    let scroll = wanted.saturating_sub(available).min(start_y);
+    let new_start = start_y - scroll;
+    let height = wanted.min(rows.saturating_sub(new_start));
+    (new_start, Rect::new(0, new_start, cols, height))
+}
+
+/// Fallback viewport when the terminal cannot be scrolled (e.g. stdout error):
+/// cap the block to the rows below `start_y` without moving content.
+fn capped_inline_rect(cols: u16, rows: u16, start_y: u16, structural: usize) -> Rect {
+    let start_y = start_y.min(rows.saturating_sub(1));
+    let available = rows.saturating_sub(start_y);
+    let wanted = u16::try_from(structural)
+        .map(|lines| lines.saturating_add(1))
+        .unwrap_or(u16::MAX);
+    Rect::new(0, start_y, cols, wanted.min(available).max(1))
+}
+
+/// Scroll the terminal up by `lines` rows and put the cursor on the last
+/// prior-content row (`cursor_row`).
+///
+/// Printing newlines on the bottom row scrolls the viewport up and keeps the
+/// cursor on the last row; moving it back leaves the prior content above the
+/// new block origin. The scrolled-off rows land in scrollback.
+fn scroll_inline_up(rows: u16, lines: u16, cursor_row: u16) -> io::Result<()> {
+    if lines == 0 {
+        return Ok(());
+    }
+    let mut stdout = io::stdout();
+    execute!(stdout, MoveTo(0, rows - 1))?;
+    for _ in 0..lines {
+        stdout.write_all(b"\n")?;
+    }
+    execute!(stdout, MoveTo(0, cursor_row))?;
+    stdout.flush()
+}
+
+/// Structural height plus the live output tail reserved when output is on and
+/// a task is running. The model renders up to `OUTPUT_TAIL_LINES` lines for the
+/// running command; without this reserve the fixed block is too short and
+/// pushes the live output out of view. Failed/older output still scrolls.
+fn reserved_structural(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    show_output: bool,
+) -> usize {
+    let mut lines = structural_max(order, results, show_tree);
+    if show_output
+        && results
+            .values()
+            .any(|result| result.status == TaskStatus::Running)
+    {
+        lines += OUTPUT_TAIL_LINES;
+    }
+    lines
+}
+
+/// Apply a resize, rebuilding the terminal when the width shrinks.
+///
+/// `Terminal::resize` clears the whole screen when the width shrinks (to avoid
+/// wrapping artifacts), which would discard the content above the inline block.
+/// Rebuilding keeps the clear scoped to the old block instead. The alternate
+/// screen is full-screen, so ratatui's own resize is fine there.
+fn apply_resize(
+    terminal: &mut TuiTerminal,
+    screen: &mut Screen,
+    viewport: &mut Rect,
+    cols: u16,
+    rows: u16,
+    structural: usize,
+) -> io::Result<()> {
+    let Screen::Inline { start_y } = screen else {
+        terminal.autoresize()?;
+        *viewport = Rect::new(0, 0, cols, rows);
+        return Ok(());
+    };
+    let (new_start, desired) = resolve_inline_viewport(*start_y, cols, rows, structural);
+    if new_start < *start_y {
+        // The block would be capped by the bottom row: scroll the terminal up
+        // and rebuild at the new origin so the taller block is drawn above
+        // the prior content (which moved into scrollback). Clear the new
+        // viewport so no stale block cells remain below the new one.
+        let scroll = *start_y - new_start;
+        scroll_inline_up(rows, scroll, new_start.saturating_sub(1))?;
+        let mut rebuilt = Terminal::with_options(
+            CrosstermBackend::new(io::stdout()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(desired),
+            },
+        )?;
+        // Clear the new viewport so no stale block cells survive where the
+        // new lines are shorter than the old ones.
+        rebuilt.clear()?;
+        // If the old block was clipped by the resize and the scroll is large,
+        // the terminal may have shifted the old block up a row; clear the row
+        // above the new viewport so no stale block header remains.
+        if viewport.bottom() > rows
+            && new_start.saturating_add(desired.height) == rows
+            && scroll > 2
+        {
+            execute!(
+                io::stdout(),
+                MoveTo(0, new_start.saturating_sub(1)),
+                Clear(ClearType::CurrentLine)
+            )?;
+            io::stdout().flush()?;
+        }
+        *terminal = rebuilt;
+        *start_y = new_start;
+        *viewport = desired;
+        return Ok(());
+    }
+    if desired == *viewport {
+        return Ok(());
+    }
+    if desired.width < viewport.width {
+        let _ = terminal.clear();
+        let rebuilt = Terminal::with_options(
+            CrosstermBackend::new(io::stdout()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(desired),
+            },
+        )?;
+        *terminal = rebuilt;
+    } else {
+        terminal.resize(desired)?;
+    }
+    *viewport = desired;
+    Ok(())
+}
+
+fn draw_frame(terminal: &mut TuiTerminal, lines: &[String], header: &str) -> io::Result<()> {
+    terminal.draw(|frame| {
+        let chunks =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(frame.area());
+        let header_line = Line::from(Span::styled(
+            header.to_string(),
+            Style::default().fg(Color::DarkGray),
+        ));
+        frame.render_widget(Paragraph::new(header_line), chunks[0]);
+        frame.render_widget(Paragraph::new(to_text(lines)), chunks[1]);
+    })?;
+    Ok(())
+}
+
 /// Run the TUI until the engine finishes, then print the colored summary.
-/// Returns the process exit code (4 if not attached to a TTY).
+/// Returns the process exit code (4 if not attached to a TTY or the cursor
+/// position cannot be determined for the inline UI).
 pub fn run_tui(
     spec: &Spec,
     order: &[String],
     execution: ExecutionOptions,
     initial_show_tree: bool,
     initial_show_output: bool,
+    alternate_screen: bool,
 ) -> i32 {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!("cmdag: error: TUI requires an interactive terminal");
         return 4;
     }
+
+    install_signal_handlers();
 
     exec::set_plain(false);
 
@@ -89,6 +318,24 @@ pub fn run_tui(
             ..execution
         },
     ));
+
+    // The inline block starts at the cursor row (immediately after the prior
+    // output), so there is no blank separator. The summary is printed at the
+    // same row on exit, so its header has no blank line above it. The
+    // alternate screen is full-screen and does not need this.
+    let start_y = if alternate_screen {
+        0
+    } else {
+        match cursor_position() {
+            Ok((_, row)) => row,
+            Err(err) => {
+                eprintln!("cmdag: error: cannot determine the cursor position: {err}");
+                eprintln!("cmdag: error: use --alternate-screen for a full-screen TUI");
+                return 4;
+            }
+        }
+    };
+
     let (code_tx, code_rx) = mpsc::channel::<i32>();
     let engine_handle = {
         let engine = Arc::clone(&engine);
@@ -98,17 +345,87 @@ pub fn run_tui(
         })
     };
 
+    // Take the first snapshot after the engine has started scheduling so the
+    // initial block reserves live lines that are actually in use. The wait is
+    // capped: a spec with nothing runnable still starts immediately.
+    let initial_results = if alternate_screen {
+        engine.snapshot_live().0
+    } else {
+        let deadline = Instant::now() + STARTUP_SETTLE;
+        let mut snapshot = engine.snapshot_live().0;
+        while !order.is_empty()
+            && !snapshot
+                .values()
+                .any(|result| result.status != TaskStatus::Pending)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+            snapshot = engine.snapshot_live().0;
+        }
+        snapshot
+    };
+    let structural = reserved_structural(
+        order,
+        &initial_results,
+        initial_show_tree,
+        initial_show_output,
+    );
+
+    let (cols, rows) = size().unwrap_or((80, 24));
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+
     let mut stdout = io::stdout();
-    if enable_raw_mode().is_err() || execute!(stdout, EnterAlternateScreen, Hide).is_err() {
-        let _ = disable_raw_mode();
-        let _ = execute!(stdout, LeaveAlternateScreen, Show);
-        return 4;
-    }
-    let mut terminal = match Terminal::new(CrosstermBackend::new(&mut stdout)) {
+    let mut screen = if alternate_screen {
+        if enable_raw_mode().is_err() || execute!(stdout, EnterAlternateScreen, Hide).is_err() {
+            let _ = disable_raw_mode();
+            let _ = execute!(stdout, LeaveAlternateScreen, Show);
+            return 4;
+        }
+        Screen::Alternate
+    } else {
+        if enable_raw_mode().is_err() {
+            return 4;
+        }
+        Screen::Inline {
+            start_y: start_y.min(rows.saturating_sub(1)),
+        }
+    };
+    let mut viewport = match &mut screen {
+        Screen::Alternate => Rect::new(0, 0, cols, rows),
+        Screen::Inline { start_y } => {
+            let (new_start, rect) = resolve_inline_viewport(*start_y, cols, rows, structural);
+            if new_start < *start_y {
+                match scroll_inline_up(rows, *start_y - new_start, new_start.saturating_sub(1)) {
+                    Ok(()) => {
+                        *start_y = new_start;
+                        rect
+                    }
+                    Err(_) => capped_inline_rect(cols, rows, *start_y, structural),
+                }
+            } else {
+                rect
+            }
+        }
+    };
+
+    let built = if alternate_screen {
+        Terminal::new(CrosstermBackend::new(io::stdout()))
+    } else {
+        Terminal::with_options(
+            CrosstermBackend::new(io::stdout()),
+            TerminalOptions {
+                viewport: Viewport::Fixed(viewport),
+            },
+        )
+    };
+    let mut terminal = match built {
         Ok(terminal) => terminal,
         Err(_) => {
+            if alternate_screen {
+                let _ = execute!(stdout, LeaveAlternateScreen, Show);
+            }
             let _ = disable_raw_mode();
-            let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
             return 4;
         }
     };
@@ -119,11 +436,33 @@ pub fn run_tui(
     let mut follow = true;
     let mut spinner_frame = 0usize;
     let mut interrupt_requested = false;
+    let mut signal_exit: Option<i32> = None;
+
     let exit_code: i32 = loop {
         let (results, current) = engine.snapshot_live();
+        if SIGTERM_RECEIVED.load(Ordering::SeqCst) || SIGHUP_RECEIVED.load(Ordering::SeqCst) {
+            let signal = if SIGTERM_RECEIVED.load(Ordering::SeqCst) {
+                libc::SIGTERM
+            } else {
+                libc::SIGHUP
+            };
+            // Stop the run and its child process groups, then clean up without
+            // a summary. The engine thread is not joined: the process exits.
+            engine.interrupt_for_signal(signal);
+            signal_exit = Some(128 + signal);
+            break 128 + signal;
+        }
         let (cols, rows) = size().unwrap_or((80, 24));
-        let width = usize::from(cols.max(1));
-        let height = usize::from(rows.max(1));
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        let width = usize::from(cols);
+        let header = build_header(&results, &run_id, &spec_path, width);
+        let live_raws: Vec<String> = current.values().map(|live| live.raw.clone()).collect();
+        // Use the summary's width (header or content plus the timer slot) so
+        // live timers line up with the summary instead of the terminal edge.
+        let timer_width = summary::summary_layout(order, &results, &header, show_tree, &live_raws)
+            .width
+            .min(width);
         let lines = build_lines_with_current(
             order,
             &results,
@@ -131,41 +470,37 @@ pub fn run_tui(
             show_tree,
             show_output,
             spinner_frame,
-            width,
+            timer_width,
         );
-        let header = build_header(&results, &run_id, &spec_path, width);
-        let list_height = height.saturating_sub(1);
-        if follow {
+
+        let viewport_height = match screen {
+            Screen::Alternate => rows,
+            Screen::Inline { .. } => viewport.height,
+        };
+        let list_height = viewport_height.saturating_sub(1);
+
+        if follow && list_height > 0 {
             if let Some(index) = live_line_index(&lines, &current) {
-                if index < offset || index + 1 > offset + list_height {
-                    offset = index.saturating_sub(list_height / 2);
+                if index < offset || index + 1 > offset + usize::from(list_height) {
+                    offset = index.saturating_sub(usize::from(list_height / 2));
                 }
             }
         }
-        let max_offset = lines.len().saturating_sub(list_height);
+        let max_offset = lines.len().saturating_sub(usize::from(list_height));
         if offset > max_offset {
             offset = max_offset;
         }
-        let end = (offset + list_height).min(lines.len());
+        let end = (offset + usize::from(list_height)).min(lines.len());
+        let visible: Vec<String> = if end > offset {
+            lines[offset..end]
+                .iter()
+                .map(|line| fit_line(line, width))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        let visible: Vec<String> = lines[offset..end]
-            .iter()
-            .map(|line| fit_line(line, width))
-            .collect();
-        let text = to_text(&visible);
-        if terminal
-            .draw(|frame| {
-                let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
-                    .split(frame.area());
-                let header_line = Line::from(Span::styled(
-                    header.as_str(),
-                    Style::default().fg(Color::DarkGray),
-                ));
-                frame.render_widget(Paragraph::new(header_line), chunks[0]);
-                frame.render_widget(Paragraph::new(text), chunks[1]);
-            })
-            .is_err()
-        {
+        if draw_frame(&mut terminal, &visible, &header).is_err() {
             break 1;
         }
 
@@ -199,8 +534,42 @@ pub fn run_tui(
                             libc::kill(std::process::id() as i32, libc::SIGINT);
                         }
                     }
-                    KeyCode::Char('o') | KeyCode::Char('O') => show_output = !show_output,
-                    KeyCode::Char('t') | KeyCode::Char('T') => show_tree = !show_tree,
+                    KeyCode::Char('o') | KeyCode::Char('O') => {
+                        show_output = !show_output;
+                        // Grow/scroll (or shrink) the block so the live output
+                        // tail has its reserved rows instead of being clipped.
+                        let structural =
+                            reserved_structural(order, &results, show_tree, show_output);
+                        if apply_resize(
+                            &mut terminal,
+                            &mut screen,
+                            &mut viewport,
+                            cols,
+                            rows,
+                            structural,
+                        )
+                        .is_err()
+                        {
+                            break 1;
+                        }
+                    }
+                    KeyCode::Char('t') | KeyCode::Char('T') => {
+                        show_tree = !show_tree;
+                        let structural =
+                            reserved_structural(order, &results, show_tree, show_output);
+                        if apply_resize(
+                            &mut terminal,
+                            &mut screen,
+                            &mut viewport,
+                            cols,
+                            rows,
+                            structural,
+                        )
+                        .is_err()
+                        {
+                            break 1;
+                        }
+                    }
                     KeyCode::Char('g') => follow = true,
                     KeyCode::Up | KeyCode::Char('k') => {
                         offset = offset.saturating_sub(1);
@@ -211,11 +580,11 @@ pub fn run_tui(
                         follow = false;
                     }
                     KeyCode::PageUp => {
-                        offset = offset.saturating_sub(height / 2);
+                        offset = offset.saturating_sub(usize::from(list_height / 2));
                         follow = false;
                     }
                     KeyCode::PageDown => {
-                        offset += height / 2;
+                        offset += usize::from(list_height / 2);
                         follow = false;
                     }
                     KeyCode::Home => {
@@ -228,15 +597,56 @@ pub fn run_tui(
                     }
                     _ => {}
                 },
-                Ok(Event::Resize(_, _)) => {}
+                Ok(Event::Resize(_, _)) => {
+                    let (cols, rows) = size().unwrap_or((80, 24));
+                    let structural = {
+                        let (results, _) = engine.snapshot_live();
+                        reserved_structural(order, &results, show_tree, show_output)
+                    };
+                    if apply_resize(
+                        &mut terminal,
+                        &mut screen,
+                        &mut viewport,
+                        cols.max(1),
+                        rows.max(1),
+                        structural,
+                    )
+                    .is_err()
+                    {
+                        break 1;
+                    }
+                }
                 _ => {}
             }
         }
     };
 
-    drop(terminal);
-    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    // Cleanup: clear the block (inline) or leave the alternate screen, then
+    // print the summary in place. The normal path has no prior-screen restore.
+    let summary_row = match &screen {
+        Screen::Alternate => None,
+        // The block starts at the cursor row, so the summary replaces it in
+        // place at that row (no blank line above the header).
+        Screen::Inline { start_y } => Some(*start_y),
+    };
+    match screen {
+        Screen::Alternate => {
+            drop(terminal);
+            let _ = execute!(stdout, LeaveAlternateScreen, Show);
+        }
+        Screen::Inline { .. } => {
+            let _ = terminal.clear();
+            drop(terminal);
+            let row = summary_row.unwrap_or(0);
+            let _ = execute!(stdout, MoveTo(0, row), Show);
+        }
+    }
     let _ = disable_raw_mode();
+
+    if let Some(code) = signal_exit {
+        restore_signal_handlers();
+        return code;
+    }
 
     let results = engine.snapshot();
     let (cols, _) = size().unwrap_or((80, 24));
@@ -246,6 +656,7 @@ pub fn run_tui(
     let _ = summary::print_summary(order, &results, show_tree, &header, &mut out);
     let _ = out.flush();
 
+    restore_signal_handlers();
     let _ = engine_handle.join();
     if engine.double_interrupt() {
         130

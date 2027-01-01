@@ -2,7 +2,8 @@
 //! failures) plus fail blocks in topsort order.
 //!
 //! The summary is built as ratatui text, rendered into a buffer, and serialized
-//! to ANSI for printing after the alternate screen is left.
+//! to ANSI for printing after the TUI block is replaced (or after leaving the
+//! alternate screen when `--alternate-screen` is used).
 
 use std::io::{self, Write};
 
@@ -79,7 +80,7 @@ fn task_counter(result: &TaskResult) -> Option<String> {
             .min(total),
         TaskStatus::Pending | TaskStatus::Skipped => 0,
     };
-    Some(format!("[{}/{}]", completed, total))
+    Some(format!("{completed}/{total}"))
 }
 
 fn task_line(
@@ -98,7 +99,11 @@ fn task_line(
         Span::styled(marker.to_string(), Style::default().fg(color)),
         Span::raw(" "),
     ];
-    match task_counter(result) {
+    let counter = task_counter(result);
+    let padded_name = format!("{:<name_pad_width$}", result.name);
+    spans.extend(parse_ansi(&padded_name));
+    spans.push(Span::raw(" "));
+    match counter {
         Some(counter) => {
             let pad = " ".repeat(counter_width.saturating_sub(counter.chars().count()));
             spans.push(Span::raw(pad));
@@ -106,14 +111,15 @@ fn task_line(
         }
         None => spans.push(Span::raw(" ".repeat(counter_width))),
     }
-    spans.push(Span::raw(" "));
-    let padded_name = format!("{:<name_pad_width$}", result.name);
-    spans.extend(parse_ansi(&padded_name));
-    spans.push(Span::raw(" "));
     let timer_text = format_duration(result.duration());
-    let timer_pad = " ".repeat(timer_width.saturating_sub(timer_text.chars().count()));
-    spans.push(Span::raw(timer_pad));
+    // One column after the head/counter, then left-align the timer. Pad the
+    // row to the full width so the line length stays stable while the timer's
+    // right edge varies with its width.
+    let timer_len = timer_text.chars().count();
+    let tail = timer_width.saturating_sub(1 + timer_len);
+    spans.push(Span::raw(" "));
     spans.push(gray(timer_text));
+    spans.push(Span::raw(" ".repeat(tail)));
     Line::from(spans)
 }
 
@@ -142,9 +148,12 @@ fn command_lines(
             )));
             spans.push(Span::raw(" "));
             let timer_text = format_duration(command.duration);
-            let timer_pad = " ".repeat(timer_width.saturating_sub(timer_text.chars().count()));
-            spans.push(Span::raw(timer_pad));
+            // One column after the command head, then left-align the timer.
+            let timer_len = timer_text.chars().count();
+            let tail = timer_width.saturating_sub(1 + timer_len);
+            spans.push(Span::raw(" "));
             spans.push(gray(timer_text));
+            spans.push(Span::raw(" ".repeat(tail)));
             Line::from(spans)
         })
         .collect()
@@ -179,19 +188,41 @@ fn fail_block_lines(command: &CommandResult, indent: usize) -> Vec<Line<'static>
     lines
 }
 
-fn build_summary(
+/// Layout shared by the summary and the live TUI's timer column: the header,
+/// or the content plus the timer slot, whichever is wider. In tree mode
+/// command labels count. `extra_commands` lets the live TUI include the
+/// running command before it lands in `results`.
+pub struct SummaryLayout {
+    /// Total width: header or content plus the timer slot.
+    pub width: usize,
+    /// Padding for task names (after marker/space). Counters occupy their own
+    /// right-aligned column immediately before the timer.
+    pub name_pad_width: usize,
+    /// Padding for command lines (after the indent/marker/space).
+    pub command_pad_width: usize,
+    /// Width of the `n/total` counter column on task lines (right-aligned
+    /// before timers; blank for tasks without counters).
+    pub counter_width: usize,
+}
+
+pub(crate) fn summary_layout(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
-    show_tree: bool,
     header: &str,
-) -> Text<'static> {
+    show_tree: bool,
+    extra_commands: &[String],
+) -> SummaryLayout {
     let max_command_width = if show_tree {
-        results
+        let mut max = results
             .values()
             .flat_map(|result| result.commands.iter())
             .map(|command| command_label(&command.raw).chars().count())
             .max()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        for raw in extra_commands {
+            max = max.max(command_label(raw).chars().count());
+        }
+        max
     } else {
         0
     };
@@ -207,12 +238,30 @@ fn build_summary(
         .map(|counter| counter.chars().count())
         .max()
         .unwrap_or(0);
-    let content_head_width = (counter_width + name_width + 4).max(max_command_width + 7);
-    let content_width = content_head_width + SUMMARY_TIMER_WIDTH;
-    let summary_width = header.chars().count().max(content_width);
-    let head_width = summary_width - SUMMARY_TIMER_WIDTH;
-    let name_pad_width = head_width - counter_width - 4;
-    let command_pad_width = head_width - 7;
+    let content_head_width = (counter_width + name_width + 3).max(max_command_width + 7);
+    let width = header
+        .chars()
+        .count()
+        .max(content_head_width + SUMMARY_TIMER_WIDTH);
+    let head_width = width - SUMMARY_TIMER_WIDTH;
+    SummaryLayout {
+        width,
+        name_pad_width: head_width - counter_width - 3,
+        command_pad_width: head_width - 7,
+        counter_width,
+    }
+}
+
+fn build_summary(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    header: &str,
+) -> Text<'static> {
+    let layout = summary_layout(order, results, header, show_tree, &[]);
+    let name_pad_width = layout.name_pad_width;
+    let command_pad_width = layout.command_pad_width;
+    let counter_width = layout.counter_width;
     let mut lines: Vec<Line<'static>> = Vec::new();
     if !header.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -623,13 +672,93 @@ mod tests {
         let skip = line_for("skip");
         let pending = line_for("pending");
         let worker = line_for("worker");
-        assert!(ok.contains("[2/2]"), "ok: {ok:?}");
-        assert!(bad.contains("[1/2]"), "bad: {bad:?}");
-        assert!(worker.contains("[1/2]"), "worker: {worker:?}");
-        assert!(!skip.contains('['), "skip: {skip:?}");
-        assert!(!pending.contains('['), "pending: {pending:?}");
-        assert!(text.contains("\x1b[90m[2/2]\x1b[0m"), "{text:?}");
-        assert!(text.contains("\x1b[90m[1/2]\x1b[0m"), "{text:?}");
+        assert!(ok.contains("2/2"), "ok: {ok:?}");
+        assert!(bad.contains("1/2"), "bad: {bad:?}");
+        assert!(worker.contains("1/2"), "worker: {worker:?}");
+        assert!(!skip.contains('/'), "skip: {skip:?}");
+        assert!(!pending.contains('/'), "pending: {pending:?}");
+        assert!(text.contains("\x1b[90m2/2\x1b[0m"), "{text:?}");
+        assert!(text.contains("\x1b[90m1/2\x1b[0m"), "{text:?}");
+        // Counters sit in their own right column, after the name and before
+        // the timer; skipped/pending tasks have no counter and keep their
+        // name at the left edge (no counter-shaped indentation).
+        assert!(
+            ok.find("ok").unwrap() < ok.find("2/2").unwrap(),
+            "counter should follow the name: {ok:?}"
+        );
+        assert!(
+            ok.find("2/2").unwrap() < ok.find("1.0s").unwrap(),
+            "counter should precede the timer: {ok:?}"
+        );
+        assert_eq!(
+            ok.find("ok"),
+            skip.find("skip"),
+            "skipped name should align with counted names: {ok:?} vs {skip:?}"
+        );
+        assert_eq!(
+            timer_column(&ok),
+            timer_column(&skip),
+            "timers should align across counted/skipped lines"
+        );
+    }
+
+    #[test]
+    fn summary_counters_share_width_without_brackets() {
+        let mut many = task("many", TaskStatus::Running, vec![]);
+        many.all_commands = (0..11).map(|i| format!("echo {i}")).collect();
+        let mut few = task("few", TaskStatus::Running, vec![]);
+        few.all_commands = vec!["echo one".to_string(), "echo two".to_string()];
+
+        let mut results = IndexMap::new();
+        results.insert("many".to_string(), many);
+        results.insert("few".to_string(), few);
+        let order = ["many", "few"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, "header", &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let plain = strip_ansi(&text);
+        assert!(
+            !plain.contains('['),
+            "counters should not use brackets: {plain:?}"
+        );
+
+        let stripped: Vec<String> = plain.lines().map(|line| line.to_string()).collect();
+        let many_line = stripped
+            .iter()
+            .find(|line| line.contains("many"))
+            .expect("many line");
+        let few_line = stripped
+            .iter()
+            .find(|line| line.contains("few"))
+            .expect("few line");
+        assert!(many_line.contains("0/11"), "many: {many_line:?}");
+        assert!(few_line.contains("0/2"), "few: {few_line:?}");
+        let many_end = many_line.find("0/11").unwrap() + "0/11".len();
+        let few_end = few_line.find("0/2").unwrap() + "0/2".len();
+        assert_eq!(
+            many_end, few_end,
+            "counters should share a right edge: {many_line:?} vs {few_line:?}"
+        );
+        assert_eq!(timer_column(many_line), timer_column(few_line));
+    }
+
+    #[test]
+    fn summary_output_starts_with_header() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "a".to_string(),
+            task("a", TaskStatus::Succeeded, vec![command(0, "echo", &[])]),
+        );
+        let order = ["a".to_string()];
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, "[1/1] hdr", &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("\x1b[90m[1/1] hdr\x1b[0m"), "{text:?}");
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        assert_eq!(stripped.first().map(String::as_str), Some("[1/1] hdr"));
     }
 
     #[test]
@@ -660,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_timers_are_gray_and_aligned_to_command_width() {
+    fn summary_timers_are_gray_and_start_in_one_column() {
         let long_command = "x".repeat(80);
         let mut results = IndexMap::new();
         results.insert(
@@ -697,12 +826,28 @@ mod tests {
         assert!(text.contains("\x1b[90m0.0s\x1b[0m"), "{text}");
 
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
-        let ends: Vec<usize> = stripped
+        let timer_lines: Vec<&String> = stripped
             .iter()
-            .filter_map(|line| timer_column(line).map(|_| line.trim_end().chars().count()))
+            .filter(|line| timer_column(line).is_some())
             .collect();
-        assert!(ends.len() >= 5, "{stripped:#?}");
-        assert!(ends.iter().all(|end| *end == ends[0]), "{stripped:#?}");
+        assert!(timer_lines.len() >= 5, "{stripped:#?}");
+        let starts: Vec<usize> = timer_lines
+            .iter()
+            .map(|line| timer_column(line).unwrap())
+            .collect();
+        assert!(
+            starts.iter().all(|start| *start == starts[0]),
+            "timers should start in one column: {stripped:#?}"
+        );
+        let width = timer_lines
+            .iter()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
+        assert!(
+            timer_lines.iter().all(|line| line.chars().count() == width),
+            "timer lines should be padded to the summary width: {stripped:#?}"
+        );
 
         let truncated = format!("{}...", "x".repeat(60));
         assert!(

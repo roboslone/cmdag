@@ -4,13 +4,17 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
-use super::model::{build_header, build_lines, build_lines_with_current, fit_line, TIMER_WIDTH};
+use super::model::{
+    build_header, build_lines, build_lines_with_current, fit_line, structural_max, TIMER_WIDTH,
+};
 use super::render::parse_ansi;
+use super::terminal::resolve_inline_viewport;
 use crate::exec::{Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus};
 use crate::select::select;
 use crate::spec::{parse_spec, validate};
@@ -65,6 +69,20 @@ fn task_full(
         all_commands: all_commands.iter().map(|raw| (*raw).to_string()).collect(),
         commands,
     }
+}
+
+fn assert_counter_after_name(line: &str, name: &str, counter: &str) {
+    let name_pos = line.find(name).expect("name");
+    let counter_pos = line.find(counter).expect("counter");
+    let timer_start = line
+        .trim_end()
+        .rfind(' ')
+        .map(|pos| pos + 1)
+        .unwrap_or(line.len());
+    assert!(
+        name_pos < counter_pos && counter_pos < timer_start,
+        "counter should sit between the name and the timer: {line}"
+    );
 }
 
 #[test]
@@ -241,7 +259,7 @@ fn pending_and_skipped_commands_follow_status() {
         .find(|line| line.contains("pending"))
         .expect("pending task");
     assert!(
-        !pending_task.contains('['),
+        !pending_task.contains('/'),
         "pending task should not have a counter: {pending_task:?}"
     );
     assert!(stripped
@@ -256,7 +274,7 @@ fn pending_and_skipped_commands_follow_status() {
         .find(|line| line.contains("skipped"))
         .expect("skipped task");
     assert!(
-        !skipped_task.contains('['),
+        !skipped_task.contains('/'),
         "skipped task should not have a counter: {skipped_task:?}"
     );
     assert!(!stripped
@@ -293,7 +311,7 @@ fn tree_shows_pending_commands_and_completed_counter() {
         .iter()
         .find(|line| line.contains("run"))
         .expect("task");
-    assert!(task.contains("[1/3] run"), "task: {task:?}");
+    assert_counter_after_name(task, "run", "1/3");
 
     let one = stripped
         .iter()
@@ -328,6 +346,42 @@ fn tree_shows_pending_commands_and_completed_counter() {
 }
 
 #[test]
+fn live_timer_column_uses_summary_width() {
+    let mut results = IndexMap::new();
+    results.insert("run".to_string(), task("run", TaskStatus::Running, vec![]));
+    let mut current = IndexMap::new();
+    current.insert(
+        "run".to_string(),
+        crate::exec::LiveCommand::test_new("run", "echo hi"),
+    );
+    let order = vec!["run".to_string()];
+
+    // A 40-column timer/summary width: the timer starts at the summary width
+    // minus the timer slot plus the one-column gap, and the row is padded to
+    // the summary width (not the terminal edge).
+    let lines = build_lines_with_current(&order, &results, &current, false, false, 0, 40);
+    let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+    let line = stripped
+        .iter()
+        .find(|line| line.contains("run"))
+        .expect("task line");
+    assert_eq!(
+        line.chars().count(),
+        40,
+        "row should be padded to the summary width: {line:?}"
+    );
+    let trimmed = line.trim_end();
+    let timer = trimmed.rsplit(' ').next().expect("timer");
+    let timer_start = trimmed.chars().count() - timer.chars().count();
+    assert_eq!(timer_start, 40 - TIMER_WIDTH + 1, "timer start: {line:?}");
+    assert_eq!(
+        &line[timer_start - 1..timer_start],
+        " ",
+        "expected one-column gap before the timer: {line:?}"
+    );
+}
+
+#[test]
 fn tree_shows_remaining_commands_pending_after_failure() {
     let mut results = IndexMap::new();
     results.insert(
@@ -350,7 +404,7 @@ fn tree_shows_remaining_commands_pending_after_failure() {
         .iter()
         .find(|line| line.contains("bad"))
         .expect("task");
-    assert!(task.contains("[1/3] bad"), "task: {task:?}");
+    assert_counter_after_name(task, "bad", "1/3");
     assert!(stripped
         .iter()
         .any(|line| line.starts_with("    ✔ echo one")));
@@ -376,19 +430,19 @@ fn counters_reflect_completed_commands_and_zero_command_tasks() {
             TaskStatus::Running,
             &["echo one", "echo two"],
             vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
-            "[2/2]",
+            "2/2",
         ),
         (
             TaskStatus::Failed,
             &["echo one", "echo two"],
             vec![command(0, "echo one", &[]), command(1, "echo two", &[])],
-            "[1/2]",
+            "1/2",
         ),
         (
             TaskStatus::Failed,
             &["echo one", "echo two"],
             vec![command(1, "echo one", &[])],
-            "[0/2]",
+            "0/2",
         ),
     ];
 
@@ -419,7 +473,7 @@ fn counters_reflect_completed_commands_and_zero_command_tasks() {
         .find(|line| line.contains("zero"))
         .expect("task");
     assert!(
-        !task.contains('['),
+        !task.contains('/'),
         "zero-command task should not have a counter: {task:?}"
     );
     assert!(task.contains("zero"), "task: {task:?}");
@@ -486,7 +540,7 @@ fn counters_keep_slots_for_succeeded_failed_and_running() {
         .find(|line| line.contains("pending"))
         .expect("pending task");
     assert!(
-        !pending.contains('['),
+        !pending.contains('/'),
         "pending task should not have a counter: {pending:?}"
     );
 
@@ -494,14 +548,14 @@ fn counters_keep_slots_for_succeeded_failed_and_running() {
         .iter()
         .find(|line| line.contains("ok"))
         .expect("ok task");
-    assert!(ok.contains("[2/2] ok"), "ok: {ok:?}");
+    assert_counter_after_name(ok, "ok", "2/2");
 
     let skipped = stripped
         .iter()
         .find(|line| line.contains("skipped"))
         .expect("skipped task");
     assert!(
-        !skipped.contains('['),
+        !skipped.contains('/'),
         "skipped task should not have a counter: {skipped:?}"
     );
 
@@ -509,13 +563,13 @@ fn counters_keep_slots_for_succeeded_failed_and_running() {
         .iter()
         .find(|line| line.contains("run"))
         .expect("run task");
-    assert!(run.contains("[2/2] run"), "run: {run:?}");
+    assert_counter_after_name(run, "run", "2/2");
 
     let bad = stripped
         .iter()
         .find(|line| line.contains("bad"))
         .expect("bad task");
-    assert!(bad.contains("[1/2] bad"), "bad: {bad:?}");
+    assert_counter_after_name(bad, "bad", "1/2");
 }
 
 #[test]
@@ -536,9 +590,9 @@ fn counters_count_commands_not_conditions() {
         .iter()
         .find(|line| line.contains("t"))
         .expect("task");
-    assert!(task.contains("[2/2] t"), "task: {task:?}");
+    assert_counter_after_name(task, "t", "2/2");
     assert!(
-        !task.contains("[3/2]"),
+        !task.contains("3/2"),
         "conditions should not be counted: {task:?}"
     );
 }
@@ -562,7 +616,7 @@ fn counters_appear_in_minimal_view_without_pending_commands() {
         .iter()
         .find(|line| line.contains("t"))
         .expect("task");
-    assert!(task.contains("[2/2] t"), "task: {task:?}");
+    assert_counter_after_name(task, "t", "2/2");
     assert!(!lines.iter().any(|line| line.contains("echo one")));
     assert!(!lines.iter().any(|line| line.contains("echo two")));
 }
@@ -656,10 +710,7 @@ fn running_task_counter_is_gray() {
         .iter()
         .find(|line| line.contains("r"))
         .expect("running task");
-    assert!(
-        line.contains("\x1b[90m[") && line.contains("]\x1b[0m"),
-        "{line:?}"
-    );
+    assert!(line.contains("\x1b[90m2/2\x1b[0m"), "{line:?}");
 }
 
 #[test]
@@ -698,7 +749,7 @@ fn tree_output_indent_is_four_spaces() {
 }
 
 #[test]
-fn tree_layout_uses_four_spaces_and_right_aligned_timers() {
+fn tree_layout_uses_four_spaces_and_timers_after_a_one_column_gap() {
     let mut results = IndexMap::new();
     results.insert(
         "a".to_string(),
@@ -732,9 +783,17 @@ fn tree_layout_uses_four_spaces_and_right_aligned_timers() {
         .expect("echo one");
     assert!(one.starts_with("    ✔ echo one"), "echo one: {one:?}");
     assert_eq!(visible_width(one), 80);
+    let timer_start = one.find("0.0s").expect("timer");
+    assert_eq!(visible_width(one), 80);
+    assert_eq!(
+        &one[timer_start - 1..timer_start],
+        " ",
+        "expected one-column gap before the timer: {one:?}"
+    );
     assert!(
-        one.ends_with(&format!("{:>16}", "0.0s")),
-        "timer not right-aligned: {one:?}"
+        one[..timer_start - 1].trim_end().ends_with("echo one"),
+        "head before the timer: {:?}",
+        &one[..timer_start]
     );
 
     let bad = stripped
@@ -747,16 +806,24 @@ fn tree_layout_uses_four_spaces_and_right_aligned_timers() {
         .iter()
         .find(|line| line.starts_with("✔") && line.contains(" a "))
         .expect("task a");
-    assert!(a.contains("[2/2] a"), "task line: {a:?}");
+    assert_counter_after_name(a, "a", "2/2");
     assert_eq!(visible_width(a), 80);
+    let timer_start = a.find("2.0s").expect("task timer");
+    assert_eq!(visible_width(a), 80);
+    assert_eq!(
+        &a[timer_start - 1..timer_start],
+        " ",
+        "expected one-column gap before the task timer: {a:?}"
+    );
     assert!(
-        a.ends_with(&format!("{:>16}", "2.0s")),
-        "task timer not right-aligned: {a:?}"
+        a[..timer_start - 1].trim_end().ends_with("2/2"),
+        "task head before the timer: {:?}",
+        &a[..timer_start]
     );
 }
 
 #[test]
-fn timers_are_right_aligned_and_do_not_shift_content() {
+fn timers_start_after_a_one_column_gap_and_do_not_shift_content() {
     let build = |duration: Duration| {
         let mut results = IndexMap::new();
         results.insert(
@@ -777,15 +844,22 @@ fn timers_are_right_aligned_and_do_not_shift_content() {
     let short = strip_ansi(&build(Duration::from_millis(10)));
     let long = strip_ansi(&build(Duration::from_millis(12_300)));
 
+    let timer_start = short.find("0.0s").expect("short timer");
     assert_eq!(visible_width(&short), 80);
     assert_eq!(visible_width(&long), 80);
+    assert_eq!(timer_start, long.find("12.3s").expect("long timer"));
     assert_eq!(
-        &short[..short.len() - TIMER_WIDTH],
-        &long[..long.len() - TIMER_WIDTH],
-        "timer width changed the head/content before it"
+        &short[..timer_start - 1],
+        &long[..timer_start - 1],
+        "content before the gap changed when the timer width changed"
     );
-    assert!(short.ends_with(&format!("{:>16}", "0.0s")));
-    assert!(long.ends_with(&format!("{:>16}", "12.3s")));
+    assert_eq!(
+        &short[timer_start - 1..timer_start],
+        " ",
+        "expected one-column gap before the timer"
+    );
+    assert!(short[timer_start..].starts_with("0.0s"));
+    assert!(long[timer_start..].starts_with("12.3s"));
     assert!(short.starts_with("    ✔ echo work"));
     assert!(long.starts_with("    ✔ echo work"));
 }
@@ -969,4 +1043,67 @@ fn spike_ratatui_preserves_sgr_colors() {
     let buffer = terminal.backend().buffer().clone();
     assert_eq!(buffer[(0, 0)].fg, Color::Green);
     assert_eq!(buffer[(6, 0)].fg, Color::LightRed);
+}
+
+#[test]
+fn structural_max_tree_counts_commands_and_excludes_skipped() {
+    let order = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let mut results = IndexMap::new();
+    results.insert(
+        "a".to_string(),
+        task_full("a", TaskStatus::Pending, &["x", "y", "z"], vec![]),
+    );
+    results.insert(
+        "b".to_string(),
+        task_full("b", TaskStatus::Skipped, &["p", "q"], vec![]),
+    );
+    results.insert(
+        "c".to_string(),
+        task_full("c", TaskStatus::Running, &["r"], vec![]),
+    );
+
+    // 3 task lines + 3 (a) + 0 (skipped) + 1 (c) command lines.
+    assert_eq!(structural_max(&order, &results, true), 7);
+    // 3 task lines + 1 running task.
+    assert_eq!(structural_max(&order, &results, false), 4);
+}
+
+#[test]
+fn resolve_inline_viewport_fills_available_space() {
+    // header + 3 structural lines, comfortably below the start.
+    let (start, rect) = resolve_inline_viewport(5, 80, 24, 3);
+    assert_eq!(start, 5);
+    assert_eq!(rect, Rect::new(0, 5, 80, 4));
+}
+
+#[test]
+fn resolve_inline_viewport_grows_without_scrolling_when_it_fits() {
+    let (start, rect) = resolve_inline_viewport(16, 80, 30, 10);
+    assert_eq!(start, 16);
+    assert_eq!(rect, Rect::new(0, 16, 80, 11));
+}
+
+#[test]
+fn resolve_inline_viewport_scrolls_up_when_blocked_by_bottom() {
+    // header + 10 structural lines = 11 rows; only 4 rows below start 16 in a
+    // 20-row terminal: scroll 7, block rows 9..19.
+    let (start, rect) = resolve_inline_viewport(16, 80, 20, 10);
+    assert_eq!(start, 9);
+    assert_eq!(rect, Rect::new(0, 9, 80, 11));
+}
+
+#[test]
+fn resolve_inline_viewport_caps_scroll_at_top() {
+    // Not enough rows above to fully fit: scroll to row 0 and use the full
+    // terminal height (20 rows) instead of an 11-row block.
+    let (start, rect) = resolve_inline_viewport(3, 80, 20, 20);
+    assert_eq!(start, 0);
+    assert_eq!(rect, Rect::new(0, 0, 80, 20));
+}
+
+#[test]
+fn resolve_inline_viewport_at_top_uses_full_screen() {
+    let (start, rect) = resolve_inline_viewport(0, 80, 24, 30);
+    assert_eq!(start, 0);
+    assert_eq!(rect, Rect::new(0, 0, 80, 24));
 }

@@ -18,6 +18,8 @@ Options:
   --ui <ui>            Output mode: plain or tui (default: auto)
   --show-tree <bool>   Show the task tree in the summary (tui)
   --show-output <bool> Show output blocks in the TUI
+  --alternate-screen  Use the full-screen alternate screen instead of the
+                      default inline block on the normal screen
   --concurrency <N>    Max concurrent tasks, 0 = unlimited (default: 0)
   --log-dir <PATH>     Directory for execution logs
   --tail-lines <N>     Number of output lines kept per command/condition
@@ -41,6 +43,7 @@ pub struct Cli {
     pub ui: Option<String>,
     pub show_tree: Option<bool>,
     pub show_output: Option<bool>,
+    pub alternate_screen: bool,
     pub concurrency: Option<usize>,
     pub log_dir: Option<PathBuf>,
     pub tail_lines: Option<usize>,
@@ -85,6 +88,7 @@ where
         ui: None,
         show_tree: None,
         show_output: None,
+        alternate_screen: false,
         concurrency: None,
         log_dir: None,
         tail_lines: None,
@@ -143,6 +147,18 @@ where
                         } else {
                             cli.show_output = Some(parsed);
                         }
+                    }
+                    "--alternate-screen" => {
+                        cli.alternate_screen = match inline {
+                            Some(value) if value == "true" => true,
+                            Some(value) if value == "false" => false,
+                            Some(value) => {
+                                return Err(CliError::new(format!(
+                                    "invalid {name} value '{value}': expected 'true' or 'false'"
+                                )))
+                            }
+                            None => true,
+                        };
                     }
                     "--concurrency" | "--tail-lines" => {
                         let value = take_value(name, inline, &mut args)?;

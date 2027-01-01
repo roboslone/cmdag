@@ -845,7 +845,7 @@ cmd = "echo second"
     let output = std::process::Command::new("script")
         .arg("-qec")
         .arg(format!(
-            "{} --ui tui --spec {} --log-dir {} second",
+            "{} --ui tui --alternate-screen --spec {} --log-dir {} second",
             env!("CARGO_BIN_EXE_cmdag"),
             harness.dir.path().join("tasks.toml").display(),
             harness.logs().display()
@@ -884,7 +884,7 @@ cmd = "echo nope; exit 3"
     let output = std::process::Command::new("script")
         .arg("-qec")
         .arg(format!(
-            "{} --ui tui --spec {} --log-dir {} fail",
+            "{} --ui tui --alternate-screen --spec {} --log-dir {} fail",
             env!("CARGO_BIN_EXE_cmdag"),
             harness.dir.path().join("tasks.toml").display(),
             harness.logs().display()

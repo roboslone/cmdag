@@ -1,7 +1,14 @@
 # Ratatui TUI refactor: proposal and work plan
 
-Status: proposal only. No refactor code has been started. This document is intended
-as the handoff for a fresh session.
+> Status: DONE / HISTORICAL ONLY. The ratatui inline-TUI refactor described
+> here is implemented. This file is kept for history only and is not a current
+> plan; do not follow it as a todo. See
+> [tui-normal-screen.md](tui-normal-screen.md) for the current spec and
+> implementation notes.
+
+Status: proposal only (original text, retained for history). No refactor code
+has been started at the time this document was written. This document was the
+handoff for a fresh session.
 
 Current baseline: branch `main`, commit `e5233e3` ("Animate running marker at
 ~2.5 fps without row clears"). `Cargo.toml` uses `crossterm 0.28`; `src/tui.rs`
