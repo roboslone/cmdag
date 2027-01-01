@@ -892,8 +892,164 @@ fn tui_running_task_completed_commands_visible_in_small_screen() {
     );
 }
 
+#[test]
+fn tui_toggle_tree_shrink_clears_stale_rows() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = false\n\n[tasks.t13]\ncmd = [\"echo bottom-done\", \"sleep 5\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
+
+    // The tree block is 4 rows (header + task + 2 commands). The second
+    // command is live, so the task counter is 1/2.
+    assert!(
+        session.wait_for_live(&[b"1/2", b"sleep 5"], Duration::from_secs(10)),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+
+    let before = session.screen();
+    assert!(
+        before.contains("echo bottom-done") && before.matches("sleep 5").count() == 1,
+        "unexpected pre-toggle screen:\n{before}"
+    );
+
+    session.send_bytes(b"t");
+
+    // After the toggle the non-tree graph is 3 rows: header, task, live
+    // command. The old 4th row (the previous live command) must be cleared.
+    wait_for_tui_screen(&session, Duration::from_secs(3), |screen| {
+        let non_empty: Vec<&str> = screen
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let sleep_count = screen.matches("sleep 5").count();
+        sleep_count == 1
+            && non_empty.len() == 3
+            && non_empty.iter().any(|line| line.contains("t13"))
+            && non_empty.iter().any(|line| line.contains("sleep 5"))
+            && !non_empty
+                .iter()
+                .any(|line| line.contains("echo bottom-done"))
+    });
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn tui_toggle_large_tree_shrink_clears_stale_rows() {
+    let dir = TempDir::new().unwrap();
+    let mut body = String::from("[options]\nshow-tree = true\nshow-output = false\n\n");
+    for i in 1..=12 {
+        body.push_str(&format!(
+            "[tasks.t{i}]\ncmd = [\"echo t{i}-c1\", \"echo t{i}-c2\", \"echo t{i}-c3\"]\n\n"
+        ));
+    }
+    body.push_str("[tasks.t13]\ncmd = [\"echo bottom-done\", \"sleep 5\"]\n");
+    let spec = write_spec(&dir, &body);
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
+
+    // 13-task tree is tall; t13 is last and still running its second command.
+    assert!(
+        session.wait_for_live(&[b"12/13", b"1/2", b"sleep 5"], Duration::from_secs(10)),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+
+    let before = session.screen();
+    assert!(
+        before.contains("echo bottom-done") && before.matches("sleep 5").count() == 1,
+        "unexpected pre-toggle screen:\n{before}"
+    );
+
+    session.send_bytes(b"t");
+
+    // The non-tree graph is 15 rows (header + 13 tasks + one live command);
+    // the old rows below it must be cleared and the old live line must be gone.
+    wait_for_tui_screen(&session, Duration::from_secs(3), |screen| {
+        let non_empty: Vec<&str> = screen
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let sleep_count = screen.matches("sleep 5").count();
+        sleep_count == 1
+            && non_empty.len() == 15
+            && screen.contains("12/13")
+            && non_empty.iter().any(|line| line.contains("t13"))
+            && !non_empty
+                .iter()
+                .any(|line| line.contains("echo bottom-done"))
+    });
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn tui_output_toggle_shrink_clears_stale_rows() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\nshow-output = true\n\n[tasks.work]\ncmd = [\"echo OUTPUT\\\"\\\"MARKER; sleep 5\"]\n",
+    );
+    let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "work");
+
+    assert!(
+        session.wait_for_live(&[b"OUTPUTMARKER"], Duration::from_secs(10)),
+        "no live output:\n{}",
+        dump(&session)
+    );
+    thread::sleep(Duration::from_millis(300));
+
+    let before = session.screen();
+    assert!(
+        before.contains("OUTPUTMARKER"),
+        "output tail not visible before toggle:\n{before}"
+    );
+
+    // Turning output off shrinks the block by the reserved output tail; the
+    // old output row below the new viewport must be cleared.
+    session.send_bytes(b"o");
+
+    wait_for_tui_screen(&session, Duration::from_secs(3), |screen| {
+        let non_empty: Vec<&str> = screen
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        !screen.contains("OUTPUTMARKER")
+            && non_empty.len() == 3
+            && non_empty.iter().any(|line| line.contains("work"))
+    });
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
 fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
     let mut parser = vt100::Parser::new(rows, cols, 0);
     parser.process(bytes);
     parser.screen().contents()
+}
+
+/// Poll the PTY screen until `ok` is true or the timeout passes.
+fn wait_for_tui_screen(
+    session: &TuiSession,
+    timeout: Duration,
+    ok: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let screen = session.screen();
+        if ok(&screen) {
+            return screen;
+        }
+        if Instant::now() >= deadline {
+            panic!("condition not met within {timeout:?}:\n{screen}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }

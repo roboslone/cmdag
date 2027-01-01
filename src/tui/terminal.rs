@@ -198,6 +198,21 @@ fn reserved_structural(
     lines
 }
 
+/// Clear the physical rows of `rect`, scoped to the inline block. Used when
+/// shrinking the viewport so rows outside the new viewport do not retain stale
+/// cells from the old block. Content above/below the block is untouched.
+fn clear_rect(rect: Rect) -> io::Result<()> {
+    let mut stdout = io::stdout();
+    for y in rect.top()..rect.bottom() {
+        execute!(
+            stdout,
+            MoveTo(rect.left(), y),
+            Clear(ClearType::CurrentLine)
+        )?;
+    }
+    stdout.flush()
+}
+
 /// Apply a resize, rebuilding the terminal when the width shrinks.
 ///
 /// `Terminal::resize` clears the whole screen when the width shrinks (to avoid
@@ -266,6 +281,13 @@ fn apply_resize(
         )?;
         *terminal = rebuilt;
     } else {
+        if desired.height < viewport.height {
+            // Ratatui's resize clears only the new viewport. When the block
+            // shrinks, the old rows below it are outside the new viewport and
+            // would keep stale cells from the old block, so clear the old
+            // block first (scoped to the block, not the whole screen).
+            clear_rect(*viewport)?;
+        }
         terminal.resize(desired)?;
     }
     *viewport = desired;
