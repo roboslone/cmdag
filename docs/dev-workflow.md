@@ -174,6 +174,12 @@ Other pitfalls:
 This order is deliberate: clean checkout for `cargo publish --locked`, then
 assets for the GitHub release.
 
+## Known issue
+
+- [Tree toggle shrink leaves stale bottom lines](tui-tree-toggle-stale-lines.md) —
+  reproduced in the default inline TUI with a tall tree graph; outlined for the
+  next session, not fixed.
+
 ## References
 
 - [devcontainer-limitations.md](devcontainer-limitations.md) — Docker details
