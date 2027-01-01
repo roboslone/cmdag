@@ -379,7 +379,10 @@ cmd = "pwd > rel.txt"
     );
 
     let rel = read(&harness.dir.path().join("relative-dir/rel.txt"));
-    assert_eq!(rel.trim(), relative_dir.display().to_string());
+    // macOS exposes /var as a symlink to /private/var; the binary reports the
+    // canonical path, so canonicalize the expectation.
+    let expected = std::fs::canonicalize(&relative_dir).unwrap();
+    assert_eq!(rel.trim(), expected.display().to_string());
 }
 
 #[test]
@@ -818,6 +821,9 @@ cmd = "echo hi"
     );
 }
 
+// macOS script(1) has no -c/-e flags; the tui_live PTY harness covers the
+// equivalent there. Keep the script-based variants for Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn tui_runs_in_a_pty_with_tree_view() {
     if std::process::Command::new("script")
@@ -864,6 +870,7 @@ cmd = "echo second"
     assert!(stdout.contains("echo second"), "stdout: {stdout}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn tui_propagates_failure_exit_code() {
     if std::process::Command::new("script")

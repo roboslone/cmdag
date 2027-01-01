@@ -144,9 +144,12 @@ cmd = "true"
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // macOS exposes /var as a symlink to /private/var, and the child process
+    // reports its canonical cwd, so canonicalize the expected spec path.
+    let spec = std::fs::canonicalize(dir.path().join("tasks.toml")).unwrap();
     let expected = format!(
         "Spec: {}\nAvailable tasks:\n    alpha: first\n    middle\n    zeta: last\n",
-        dir.path().join("tasks.toml").display()
+        spec.display()
     );
     assert_eq!(stdout, expected);
 }
@@ -254,7 +257,16 @@ fn discovers_spec_in_parent_dir_within_10_hops() {
     let nested = dir.path().join("a").join("b");
     fs::create_dir_all(&nested).unwrap();
 
-    let output = bin().current_dir(&nested).output().expect("run");
+    // Isolate HOME: a developer's ~/.config/dotfiles/cmdag would otherwise be
+    // found before the upward search and shadow the parent spec.
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let output = bin()
+        .current_dir(&nested)
+        .env("HOME", &home)
+        .output()
+        .expect("run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
