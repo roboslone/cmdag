@@ -1,444 +1,16 @@
-//! TUI-only post-execution summary: the resolved graph (no outputs, no
-//! failures) plus fail blocks in topsort order.
-//!
-//! The summary is built as ratatui text, rendered into a buffer, and serialized
-//! to ANSI for printing after the TUI block is replaced (or after leaving the
-//! alternate screen when `--alternate-screen` is used).
+//! TUI-only post-execution summary: the shared graph plus fail blocks.
 
 use std::io::{self, Write};
 
 use indexmap::IndexMap;
-use ratatui::buffer::{Buffer, Cell};
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::Widget;
-use unicode_width::UnicodeWidthStr;
 
-use crate::exec::{format_duration, CommandResult, TaskResult, TaskStatus};
-use crate::tui::render::parse_ansi;
+use crate::exec::TaskResult;
+use crate::tui::graph::{self, FailedOutputPolicy, GraphOptions, TreeCommands};
 
-const SUMMARY_TIMER_WIDTH: usize = 16;
-
-/// The summary shares one timer column for task and command lines when the
-/// tree is shown. Command labels are truncated to 60 chars plus "...";
-/// commands carry a four-column indent/marker prefix relative to task lines,
-/// so the shared task width is the larger of the longest task name and the
-/// longest command label plus 4.
-fn marker(status: TaskStatus) -> &'static str {
-    match status {
-        TaskStatus::Succeeded => "✔",
-        TaskStatus::Skipped => "\u{2013}",
-        TaskStatus::Failed => "✗",
-        TaskStatus::Running => "⣟",
-        TaskStatus::Pending => "·",
-    }
-}
-
-fn marker_color(status: TaskStatus) -> Color {
-    match status {
-        TaskStatus::Succeeded => Color::Green,
-        TaskStatus::Skipped => Color::Yellow,
-        TaskStatus::Failed => Color::Red,
-        TaskStatus::Running => Color::Blue,
-        TaskStatus::Pending => Color::DarkGray,
-    }
-}
-
-fn command_label(raw: &str) -> String {
-    const LIMIT: usize = 60;
-    let mut chars = raw.chars();
-    let head: String = chars.by_ref().take(LIMIT).collect();
-    if chars.next().is_some() {
-        format!("{head}...")
-    } else {
-        head
-    }
-}
-
-fn gray(text: String) -> Span<'static> {
-    Span::styled(text, Style::default().fg(Color::DarkGray))
-}
-
-fn task_counter(result: &TaskResult) -> Option<String> {
-    let total = result.all_commands.len();
-    if total == 0
-        || !matches!(
-            result.status,
-            TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Running
-        )
-    {
-        return None;
-    }
-    let completed = match result.status {
-        TaskStatus::Succeeded => total,
-        TaskStatus::Failed | TaskStatus::Running => result
-            .commands
-            .iter()
-            .filter(|command| command.code == 0)
-            .count()
-            .min(total),
-        TaskStatus::Pending | TaskStatus::Skipped => 0,
-    };
-    Some(format!("{completed}/{total}"))
-}
-
-fn task_line(
-    result: &TaskResult,
-    name_pad_width: usize,
-    counter_width: usize,
-    failed_title: bool,
-    timer_width: usize,
-) -> Line<'static> {
-    let (marker, color) = if failed_title {
-        ("✗", Color::Red)
-    } else {
-        (marker(result.status), marker_color(result.status))
-    };
-    let mut spans = vec![
-        Span::styled(marker.to_string(), Style::default().fg(color)),
-        Span::raw(" "),
-    ];
-    let counter = task_counter(result);
-    let padded_name = format!("{:<name_pad_width$}", result.name);
-    spans.extend(parse_ansi(&padded_name));
-    spans.push(Span::raw(" "));
-    match counter {
-        Some(counter) => {
-            let pad = " ".repeat(counter_width.saturating_sub(counter.chars().count()));
-            spans.push(Span::raw(pad));
-            spans.push(gray(counter));
-        }
-        None => spans.push(Span::raw(" ".repeat(counter_width))),
-    }
-    let timer_text = format_duration(result.duration());
-    // One column after the head/counter, then left-align the timer. Pad the
-    // row to the full width so the line length stays stable while the timer's
-    // right edge varies with its width.
-    let timer_len = timer_text.chars().count();
-    let tail = timer_width.saturating_sub(1 + timer_len);
-    spans.push(Span::raw(" "));
-    spans.push(gray(timer_text));
-    spans.push(Span::raw(" ".repeat(tail)));
-    Line::from(spans)
-}
-
-fn command_lines(
-    result: &TaskResult,
-    command_pad_width: usize,
-    timer_width: usize,
-) -> Vec<Line<'static>> {
-    result
-        .commands
-        .iter()
-        .map(|command| {
-            let (marker, color) = if command.code == 0 {
-                ("✔", Color::Green)
-            } else {
-                ("✗", Color::Red)
-            };
-            let mut spans = vec![
-                Span::raw("    "),
-                Span::styled(marker.to_string(), Style::default().fg(color)),
-                Span::raw(" "),
-            ];
-            spans.extend(parse_ansi(&format!(
-                "{:<command_pad_width$}",
-                command_label(&command.raw)
-            )));
-            spans.push(Span::raw(" "));
-            let timer_text = format_duration(command.duration);
-            // One column after the command head, then left-align the timer.
-            let timer_len = timer_text.chars().count();
-            let tail = timer_width.saturating_sub(1 + timer_len);
-            spans.push(Span::raw(" "));
-            spans.push(gray(timer_text));
-            spans.push(Span::raw(" ".repeat(tail)));
-            Line::from(spans)
-        })
-        .collect()
-}
-
-fn fail_block_lines(command: &CommandResult, indent: usize) -> Vec<Line<'static>> {
-    let pad = " ".repeat(indent);
-    let mut command_line = vec![Span::raw(format!("{pad}Command: "))];
-    command_line.extend(parse_ansi(&command.raw));
-    let mut lines = vec![
-        Line::from(command_line),
-        Line::from(vec![Span::raw(format!("{pad}Code: {}", command.code))]),
-        Line::from(vec![Span::raw(format!(
-            "{pad}Log: {}",
-            command.log.display()
-        ))]),
-    ];
-    let label = if command.truncated {
-        "Output (truncated):"
-    } else {
-        "Output:"
-    };
-    if !command.tail.is_empty() {
-        lines.push(Line::from(vec![Span::raw(format!("{pad}{label}"))]));
-        for tail in &command.tail {
-            let plain = strip_ansi_escapes::strip_str(tail);
-            let mut spans = vec![Span::raw(" ".repeat(indent + 4))];
-            spans.push(Span::styled(plain, Style::default().fg(Color::White)));
-            lines.push(Line::from(spans));
-        }
-    }
-    lines
-}
-
-/// Layout shared by the summary and the live TUI's timer column: the header,
-/// or the content plus the timer slot, whichever is wider. In tree mode
-/// command labels count. `extra_commands` lets the live TUI include the
-/// running command before it lands in `results`.
-pub struct SummaryLayout {
-    /// Total width: header or content plus the timer slot.
-    pub width: usize,
-    /// Padding for task names (after marker/space). Counters occupy their own
-    /// right-aligned column immediately before the timer.
-    pub name_pad_width: usize,
-    /// Padding for command lines (after the indent/marker/space).
-    pub command_pad_width: usize,
-    /// Width of the `n/total` counter column on task lines (right-aligned
-    /// before timers; blank for tasks without counters).
-    pub counter_width: usize,
-}
-
-pub(crate) fn summary_layout(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    header: &str,
-    show_tree: bool,
-    extra_commands: &[String],
-) -> SummaryLayout {
-    let max_command_width = if show_tree {
-        let mut max = results
-            .values()
-            .flat_map(|result| result.commands.iter())
-            .map(|command| command_label(&command.raw).chars().count())
-            .max()
-            .unwrap_or(0);
-        for raw in extra_commands {
-            max = max.max(command_label(raw).chars().count());
-        }
-        max
-    } else {
-        0
-    };
-    let name_width = order
-        .iter()
-        .filter_map(|name| results.get(name))
-        .map(|result| result.name.chars().count())
-        .max()
-        .unwrap_or(0);
-    let counter_width = order
-        .iter()
-        .filter_map(|name| results.get(name).and_then(task_counter))
-        .map(|counter| counter.chars().count())
-        .max()
-        .unwrap_or(0);
-    let content_head_width = (counter_width + name_width + 3).max(max_command_width + 7);
-    let width = header
-        .chars()
-        .count()
-        .max(content_head_width + SUMMARY_TIMER_WIDTH);
-    let head_width = width - SUMMARY_TIMER_WIDTH;
-    SummaryLayout {
-        width,
-        name_pad_width: head_width - counter_width - 3,
-        command_pad_width: head_width - 7,
-        counter_width,
-    }
-}
-
-fn build_summary(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    show_tree: bool,
-    header: &str,
-) -> Text<'static> {
-    let layout = summary_layout(order, results, header, show_tree, &[]);
-    let name_pad_width = layout.name_pad_width;
-    let command_pad_width = layout.command_pad_width;
-    let counter_width = layout.counter_width;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    if !header.is_empty() {
-        lines.push(Line::from(Span::styled(
-            header.to_string(),
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-
-    for name in order {
-        let Some(result) = results.get(name) else {
-            continue;
-        };
-        if result.status == TaskStatus::Failed {
-            continue;
-        }
-        lines.push(task_line(
-            result,
-            name_pad_width,
-            counter_width,
-            false,
-            SUMMARY_TIMER_WIDTH,
-        ));
-        if show_tree {
-            lines.extend(command_lines(
-                result,
-                command_pad_width,
-                SUMMARY_TIMER_WIDTH,
-            ));
-        }
-    }
-
-    let failed: Vec<&TaskResult> = order
-        .iter()
-        .filter_map(|name| results.get(name))
-        .filter(|result| result.status == TaskStatus::Failed)
-        .collect();
-
-    if !failed.is_empty() {
-        lines.push(Line::default());
-        for result in failed {
-            lines.push(task_line(
-                result,
-                name_pad_width,
-                counter_width,
-                true,
-                SUMMARY_TIMER_WIDTH,
-            ));
-            if show_tree {
-                lines.extend(command_lines(
-                    result,
-                    command_pad_width,
-                    SUMMARY_TIMER_WIDTH,
-                ));
-                if let Some(failed_command) =
-                    result.commands.iter().find(|command| command.code != 0)
-                {
-                    lines.extend(fail_block_lines(failed_command, 4));
-                }
-            } else if let Some(failed_command) =
-                result.commands.iter().find(|command| command.code != 0)
-            {
-                lines.extend(fail_block_lines(failed_command, 4));
-            }
-        }
-    }
-
-    Text::from(lines)
-}
-
-/// Render `text` into a buffer sized to its widest line and serialize the
-/// buffer to ANSI. Per-line widths keep shorter lines from gaining trailing
-/// padding; wide characters occupy two buffer cells and are emitted once.
-fn render_text_ansi(text: Text<'_>) -> String {
-    let widths: Vec<usize> = text.lines.iter().map(|line| line.width()).collect();
-    if widths.is_empty() {
-        return String::new();
-    }
-    let width = widths.iter().copied().max().unwrap_or(0).max(1);
-    let height = widths.len();
-    let area = Rect::new(0, 0, width as u16, height as u16);
-    let mut buffer = Buffer::empty(area);
-    text.render(area, &mut buffer);
-
-    let mut out = String::new();
-    for (y, &line_width) in widths.iter().enumerate() {
-        serialize_row(&buffer, y, line_width, &mut out);
-        out.push('\n');
-    }
-    out
-}
-
-fn serialize_row(buffer: &Buffer, y: usize, width: usize, out: &mut String) {
-    let mut x = 0;
-    let mut current: Option<(Option<Color>, Modifier)> = Some((None, Modifier::empty()));
-    while x < width {
-        let Some(cell) = buffer.cell((x as u16, y as u16)) else {
-            break;
-        };
-        let style = cell_style(cell);
-        if current != Some(style) {
-            write_sgr(out, style);
-            current = Some(style);
-        }
-        let symbol = cell.symbol();
-        if UnicodeWidthStr::width(symbol) == 2 {
-            // Wide grapheme: the following cell is its continuation.
-            out.push_str(symbol);
-            x += 2;
-            continue;
-        }
-        out.push_str(symbol);
-        x += 1;
-    }
-    if let Some(style) = current {
-        if style != (None, Modifier::empty()) {
-            out.push_str("\x1b[0m");
-        }
-    }
-}
-
-fn cell_style(cell: &Cell) -> (Option<Color>, Modifier) {
-    let fg = if matches!(cell.fg, Color::Reset) {
-        None
-    } else {
-        Some(cell.fg)
-    };
-    (fg, cell.modifier)
-}
-
-fn write_sgr(out: &mut String, style: (Option<Color>, Modifier)) {
-    let (fg, modifiers) = style;
-    if fg.is_none() && modifiers.is_empty() {
-        out.push_str("\x1b[0m");
-        return;
-    }
-    let mut codes: Vec<&str> = Vec::new();
-    if modifiers.contains(Modifier::BOLD) {
-        codes.push("1");
-    }
-    if modifiers.contains(Modifier::DIM) {
-        codes.push("2");
-    }
-    if modifiers.contains(Modifier::ITALIC) {
-        codes.push("3");
-    }
-    if modifiers.contains(Modifier::UNDERLINED) {
-        codes.push("4");
-    }
-    if let Some(fg) = fg {
-        codes.push(fg_code(fg));
-    }
-    out.push_str("\x1b[");
-    out.push_str(&codes.join(";"));
-    out.push('m');
-}
-
-fn fg_code(color: Color) -> &'static str {
-    match color {
-        Color::Black => "30",
-        Color::Red => "31",
-        Color::Green => "32",
-        Color::Yellow => "33",
-        Color::Blue => "34",
-        Color::Magenta => "35",
-        Color::Cyan => "36",
-        Color::White => "37",
-        Color::DarkGray => "90",
-        Color::LightRed => "91",
-        Color::LightGreen => "92",
-        Color::LightYellow => "93",
-        Color::LightBlue => "94",
-        Color::LightMagenta => "95",
-        Color::LightCyan => "96",
-        _ => "39",
-    }
-}
-
+/// Render the final summary: header, graph (including failed tasks), blank
+/// line, and fail blocks. The graph uses the shared renderer with the summary
+/// policy (no graph outputs; executed tree command lines when the exit-time
+/// toggle is on). Fail blocks keep their own details/output rendering.
 pub fn print_summary(
     order: &[String],
     results: &IndexMap<String, TaskResult>,
@@ -446,14 +18,32 @@ pub fn print_summary(
     header: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let text = build_summary(order, results, show_tree, header);
-    let ansi = render_text_ansi(text);
+    let layout = graph::graph_layout(order, results, header, show_tree, &[]);
+    let graph = graph::render_graph(
+        order,
+        results,
+        None,
+        &layout,
+        GraphOptions {
+            show_tree,
+            show_output: false,
+            include_failed: true,
+            spinner: None,
+            failed_output: FailedOutputPolicy::Never,
+            tree_commands: TreeCommands::Executed,
+        },
+    );
+    let failures = graph::render_fail_blocks(order, results, &layout, show_tree);
+    let text = graph::render_frame(header, &graph, &failures);
+    let ansi = graph::render_text_ansi(&text);
     out.write_all(ansi.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::{CommandResult, TaskStatus};
+    use crate::tui::graph::{self, FailedOutputPolicy, GraphOptions, TreeCommands};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -907,5 +497,276 @@ mod tests {
         assert!(!text.contains("Output:"), "unexpected output label: {text}");
         assert!(text.contains("Code: 1"), "{text}");
         assert!(text.contains("exit 3"), "{text}");
+    }
+    fn parity_results() -> IndexMap<String, TaskResult> {
+        let mut many = task(
+            "many",
+            TaskStatus::Running,
+            vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+        );
+        many.all_commands = (0..11).map(|i| format!("echo {i}")).collect();
+        let mut results = IndexMap::new();
+        results.insert("many".to_string(), many);
+        results.insert(
+            "few".to_string(),
+            task(
+                "few",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+            ),
+        );
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![
+                    command(0, "echo one", &[]),
+                    command(1, "echo bad", &["bad-output"]),
+                ],
+            ),
+        );
+        results.insert(
+            "skip".to_string(),
+            task(
+                "skip",
+                TaskStatus::Skipped,
+                vec![command(0, "echo skip", &[])],
+            ),
+        );
+        results.insert(
+            "pending".to_string(),
+            task("pending", TaskStatus::Pending, vec![]),
+        );
+        results
+    }
+
+    #[test]
+    fn summary_compact_puts_failed_task_in_graph_and_fail_block() {
+        let results = parity_results();
+        let order = ["many", "few", "bad", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let header = "[2/5] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, &mut out).unwrap();
+        let stripped: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(strip_ansi)
+            .collect();
+        let sep = stripped
+            .iter()
+            .position(|line| line.is_empty())
+            .expect("blank line before fail blocks");
+        let graph = &stripped[1..sep];
+        let fail = &stripped[sep + 1..];
+
+        assert!(
+            graph
+                .iter()
+                .any(|line| line.contains("bad") && line.contains("1/2")),
+            "failed task should be in the graph: {graph:#?}"
+        );
+        assert!(
+            fail.iter()
+                .any(|line| line.contains("bad") && line.contains("1/2")),
+            "failed task should be repeated in the fail block: {fail:#?}"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("Command: echo bad")),
+            "fail block command missing: {fail:#?}"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("Code: 1")),
+            "fail block code missing"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("Output:")),
+            "fail block output label missing"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("bad-output")),
+            "fail block output missing"
+        );
+        assert!(
+            !graph.iter().any(|line| line.contains("echo bad")),
+            "compact graph should not include command lines: {graph:#?}"
+        );
+    }
+
+    #[test]
+    fn summary_tree_includes_failed_task_and_repeats_it_in_fail_block() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![
+                    command(0, "echo one", &[]),
+                    command(1, "echo bad", &["bad-output"]),
+                ],
+            ),
+        );
+        let order = vec!["bad".to_string()];
+        let header = "[0/1] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, true, header, &mut out).unwrap();
+        let stripped: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(strip_ansi)
+            .collect();
+        let sep = stripped
+            .iter()
+            .position(|line| line.is_empty())
+            .expect("blank line before fail blocks");
+        let graph = &stripped[1..sep];
+        let fail = &stripped[sep + 1..];
+
+        assert!(
+            graph
+                .iter()
+                .any(|line| line.contains("bad") && line.contains("1/2")),
+            "failed task should be in the tree graph: {graph:#?}"
+        );
+        assert!(
+            graph.iter().any(|line| line.contains("echo bad")),
+            "tree graph should include the failed task command line: {graph:#?}"
+        );
+        assert!(
+            fail.iter()
+                .filter(|line| line.contains("bad") && line.contains("1/2"))
+                .count()
+                >= 1,
+            "fail block should repeat the failed task line: {fail:#?}"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("Command: echo bad")),
+            "fail block command missing: {fail:#?}"
+        );
+        assert!(
+            fail.iter().any(|line| line.contains("bad-output")),
+            "fail block output missing: {fail:#?}"
+        );
+    }
+
+    #[test]
+    fn summary_graph_matches_shared_renderer_for_same_options() {
+        let results = parity_results();
+        let order = ["many", "few", "bad", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let header = "[2/5] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, &mut out).unwrap();
+        let stripped: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(strip_ansi)
+            .collect();
+        let sep = stripped
+            .iter()
+            .position(|line| line.is_empty())
+            .expect("blank line before fail blocks");
+        let summary_graph = &stripped[1..sep];
+
+        let layout = graph::graph_layout(&order, &results, header, false, &[]);
+        let rendered = graph::render_graph(
+            &order,
+            &results,
+            None,
+            &layout,
+            GraphOptions {
+                show_tree: false,
+                show_output: false,
+                include_failed: true,
+                spinner: None,
+                failed_output: FailedOutputPolicy::Never,
+                tree_commands: TreeCommands::Executed,
+            },
+        );
+        let direct: Vec<String> = graph::render_text_ansi(&rendered)
+            .lines()
+            .map(strip_ansi)
+            .collect();
+        assert_eq!(
+            summary_graph,
+            &direct[..],
+            "summary graph diverged from shared renderer"
+        );
+    }
+
+    #[test]
+    fn live_policy_shows_failed_output_while_summary_graph_suppresses_it() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "bad".to_string(),
+            task(
+                "bad",
+                TaskStatus::Failed,
+                vec![
+                    command(0, "echo one", &[]),
+                    command(1, "echo bad", &["bad-output"]),
+                ],
+            ),
+        );
+        let order = vec!["bad".to_string()];
+        let header = "[0/1] run-123 /tmp/spec.toml";
+        let layout = graph::graph_layout(&order, &results, header, false, &[]);
+
+        let live = graph::render_graph(
+            &order,
+            &results,
+            None,
+            &layout,
+            GraphOptions {
+                show_tree: false,
+                show_output: false,
+                include_failed: true,
+                spinner: None,
+                failed_output: FailedOutputPolicy::Always,
+                tree_commands: TreeCommands::All,
+            },
+        );
+        let live_text = strip_ansi(&graph::render_text_ansi(&live));
+        assert!(
+            live_text.contains("bad-output"),
+            "live graph should include failed output: {live_text}"
+        );
+
+        let summary = graph::render_graph(
+            &order,
+            &results,
+            None,
+            &layout,
+            GraphOptions {
+                show_tree: false,
+                show_output: false,
+                include_failed: true,
+                spinner: None,
+                failed_output: FailedOutputPolicy::Never,
+                tree_commands: TreeCommands::Executed,
+            },
+        );
+        let summary_text = strip_ansi(&graph::render_text_ansi(&summary));
+        assert!(
+            !summary_text.contains("bad-output"),
+            "summary graph should suppress failed output: {summary_text}"
+        );
+
+        let failures = graph::render_fail_blocks(&order, &results, &layout, false);
+        let fail_text = strip_ansi(&graph::render_text_ansi(&failures));
+        assert!(
+            fail_text.contains("bad-output"),
+            "fail block should carry output: {fail_text}"
+        );
+        assert!(
+            fail_text.contains("Command: echo bad"),
+            "fail block should carry details: {fail_text}"
+        );
     }
 }

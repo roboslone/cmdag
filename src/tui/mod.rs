@@ -2,6 +2,7 @@
 //! summary after execution. The engine runs silently in a worker thread; this
 //! module polls its snapshot and renders with ratatui.
 
+pub(crate) mod graph;
 mod model;
 pub(crate) mod render;
 mod terminal;

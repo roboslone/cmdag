@@ -10,9 +10,8 @@ use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
-use super::model::{
-    build_header, build_lines, build_lines_with_current, fit_line, structural_max, TIMER_WIDTH,
-};
+use super::graph::TIMER_WIDTH;
+use super::model::{build_header, build_lines, build_lines_with_current, fit_line, structural_max};
 use super::render::parse_ansi;
 use super::terminal::resolve_inline_viewport;
 use crate::exec::{Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus};
@@ -83,6 +82,54 @@ fn assert_counter_after_name(line: &str, name: &str, counter: &str) {
         name_pos < counter_pos && counter_pos < timer_start,
         "counter should sit between the name and the timer: {line}"
     );
+}
+
+fn timer_start(line: &str) -> usize {
+    let trimmed = line.trim_end();
+    let timer = trimmed.rsplit(' ').next().expect("timer");
+    trimmed.chars().count() - timer.chars().count()
+}
+
+#[test]
+fn live_current_command_timer_aligns_with_task_timer() {
+    let mut results = IndexMap::new();
+    results.insert(
+        "run".to_string(),
+        task_full(
+            "run",
+            TaskStatus::Running,
+            &["echo one", "echo live"],
+            vec![command(0, "echo one", &[])],
+        ),
+    );
+    let mut current = IndexMap::new();
+    current.insert("run".to_string(), LiveCommand::test_new("run", "echo live"));
+
+    for show_tree in [false, true] {
+        let lines = build_lines_with_current(
+            &["run".to_string()],
+            &results,
+            &current,
+            show_tree,
+            false,
+            0,
+            80,
+        );
+        let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
+        let task = stripped
+            .iter()
+            .find(|line| line.contains("run") && line.contains("1/2"))
+            .expect("task line");
+        let current_line = stripped
+            .iter()
+            .find(|line| line.contains("echo live"))
+            .expect("live current line");
+        assert_eq!(
+            timer_start(task),
+            timer_start(current_line),
+            "live current timer should align with the task timer (tree={show_tree}): {task:?} vs {current_line:?}"
+        );
+    }
 }
 
 #[test]

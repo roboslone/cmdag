@@ -23,15 +23,14 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use super::model::{
-    build_header, build_lines_with_current, fit_line, live_line_index, structural_max,
-    OUTPUT_TAIL_LINES,
+use super::graph::{
+    self, live_line_index, FailedOutputPolicy, GraphOptions, TreeCommands, OUTPUT_TAIL_LINES,
 };
-use super::render::to_text;
+use super::model::{build_header, structural_max};
 use crate::exec::{self, Engine, ExecutionOptions, TaskResult, TaskStatus};
 use crate::spec::Spec;
 use crate::summary;
@@ -273,7 +272,7 @@ fn apply_resize(
     Ok(())
 }
 
-fn draw_frame(terminal: &mut TuiTerminal, lines: &[String], header: &str) -> io::Result<()> {
+fn draw_frame(terminal: &mut TuiTerminal, lines: &[Line<'static>], header: &str) -> io::Result<()> {
     terminal.draw(|frame| {
         let chunks =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(frame.area());
@@ -282,7 +281,7 @@ fn draw_frame(terminal: &mut TuiTerminal, lines: &[String], header: &str) -> io:
             Style::default().fg(Color::DarkGray),
         ));
         frame.render_widget(Paragraph::new(header_line), chunks[0]);
-        frame.render_widget(Paragraph::new(to_text(lines)), chunks[1]);
+        frame.render_widget(Paragraph::new(Text::from(lines.to_vec())), chunks[1]);
     })?;
     Ok(())
 }
@@ -458,19 +457,29 @@ pub fn run_tui(
         let width = usize::from(cols);
         let header = build_header(&results, &run_id, &spec_path, width);
         let live_raws: Vec<String> = current.values().map(|live| live.raw.clone()).collect();
-        // Use the summary's width (header or content plus the timer slot) so
-        // live timers line up with the summary instead of the terminal edge.
-        let timer_width = summary::summary_layout(order, &results, &header, show_tree, &live_raws)
-            .width
-            .min(width);
-        let lines = build_lines_with_current(
+        // Use the summary width (header or content plus the timer slot), clamped
+        // to the terminal, so live timers line up with the summary.
+        let layout = graph::graph_layout(order, &results, &header, show_tree, &live_raws);
+        let layout = graph::graph_layout_fixed(
             order,
             &results,
-            &current,
             show_tree,
-            show_output,
-            spinner_frame,
-            timer_width,
+            &live_raws,
+            layout.width.min(width),
+        );
+        let graph_lines = graph::render_graph(
+            order,
+            &results,
+            Some(&current),
+            &layout,
+            GraphOptions {
+                show_tree,
+                show_output,
+                include_failed: true,
+                spinner: Some(spinner_frame),
+                failed_output: FailedOutputPolicy::Always,
+                tree_commands: TreeCommands::All,
+            },
         );
 
         let viewport_height = match screen {
@@ -480,22 +489,22 @@ pub fn run_tui(
         let list_height = viewport_height.saturating_sub(1);
 
         if follow && list_height > 0 {
-            if let Some(index) = live_line_index(&lines, &current) {
+            if let Some(index) = live_line_index(&graph_lines, &current) {
                 if index < offset || index + 1 > offset + usize::from(list_height) {
                     offset = index.saturating_sub(usize::from(list_height / 2));
                 }
             }
         }
-        let max_offset = lines.len().saturating_sub(usize::from(list_height));
+        let max_offset = graph_lines
+            .lines
+            .len()
+            .saturating_sub(usize::from(list_height));
         if offset > max_offset {
             offset = max_offset;
         }
-        let end = (offset + usize::from(list_height)).min(lines.len());
-        let visible: Vec<String> = if end > offset {
-            lines[offset..end]
-                .iter()
-                .map(|line| fit_line(line, width))
-                .collect()
+        let end = (offset + usize::from(list_height)).min(graph_lines.lines.len());
+        let visible: Vec<Line<'static>> = if end > offset {
+            graph_lines.lines[offset..end].to_vec()
         } else {
             Vec::new()
         };
