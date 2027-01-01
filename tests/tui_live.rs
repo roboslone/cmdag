@@ -1033,6 +1033,35 @@ fn tui_output_toggle_shrink_clears_stale_rows() {
     let _ = session.wait_exit(Duration::from_secs(5));
 }
 
+#[test]
+fn tui_runs_in_a_pty_with_tree_view() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[options]\nshow-tree = true\n\n[tasks.slow]\ncmd = \"sleep 1\"\n\n[tasks.second]\ndependencies = [\"slow\"]\ncmd = \"echo second\"\n",
+    );
+    let mut session = TuiSession::spawn_alternate(&spec, &dir.path().join("logs"), "second");
+
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+    let output = dump(&session);
+    assert!(
+        output.contains("\x1b[?1049h"),
+        "TUI alternate screen not used:\n{output}"
+    );
+    assert!(output.contains("echo second"), "stdout: {output}");
+}
+
+#[test]
+fn tui_propagates_failure_exit_code() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(&dir, "[tasks.fail]\ncmd = \"echo nope; exit 3\"\n");
+    let mut session = TuiSession::spawn_alternate(&spec, &dir.path().join("logs"), "fail");
+
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+    let output = dump(&session);
+    assert!(output.contains("Command:"), "stdout: {output}");
+}
+
 fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
     let mut parser = vt100::Parser::new(rows, cols, 0);
     parser.process(bytes);
