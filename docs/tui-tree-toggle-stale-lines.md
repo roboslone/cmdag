@@ -1,6 +1,6 @@
 # TUI tree toggle shrink: stale bottom lines
 
-Status: fixed and verified; not released. The next patch would be 0.1.14.
+Status: fixed and verified; released in v0.1.14.
 Context: cmdag 0.1.13 (`ddfa285`) baseline; default inline TUI, Linux
 devcontainer/PTY, 2027-01-01.
 
@@ -90,9 +90,9 @@ alternate screen uses the full-screen viewport/diff and was not affected.
   `OUTPUTMARKER` row; passes after.
 - Devcontainer (`cmdag-dev:latest`, Linux):
   `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
-  passes, including all 25 `tui_live` tests and the three new shrink tests.
+  passes, including all 27 `tui_live` tests and the three new shrink tests.
 
-No release; commit to `main`.
+Released as v0.1.14.
 
 ## Matrix / notes
 
