@@ -14,6 +14,7 @@ pub fn effective_options(spec: &Spec, cli: &Cli) -> Options {
         ui: cli.ui.clone().or_else(|| spec.options.ui.clone()),
         show_tree: cli.show_tree.unwrap_or(spec.options.show_tree),
         show_output: cli.show_output.unwrap_or(spec.options.show_output),
+        progress: cli.progress.unwrap_or(spec.options.progress),
         concurrency: cli.concurrency.unwrap_or(spec.options.concurrency),
         log_dir: cli
             .log_dir

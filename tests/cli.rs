@@ -125,6 +125,47 @@ fn unknown_toml_key_exits_4() {
 }
 
 #[test]
+fn progress_flag_accepts_true_and_false() {
+    let dir = tempfile::tempdir().unwrap();
+    write_spec(dir.path(), "tasks.toml", "[tasks.a]\ncmd = \"true\"\n");
+
+    for value in ["true", "false"] {
+        let output = bin()
+            .current_dir(dir.path())
+            .arg("--spec")
+            .arg("tasks.toml")
+            .arg("--ui")
+            .arg("plain")
+            .arg("--progress")
+            .arg(value)
+            .output()
+            .expect("run");
+        assert!(
+            output.status.success(),
+            "{value}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn invalid_progress_exits_4() {
+    let dir = tempfile::tempdir().unwrap();
+    write_spec(dir.path(), "tasks.toml", "[tasks.a]\ncmd = \"true\"\n");
+
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .arg("--progress")
+        .arg("maybe")
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(4));
+}
+
+#[test]
 fn spec_path_is_directory_exits_4() {
     let dir = tempfile::tempdir().unwrap();
     let output = bin().arg("--spec").arg(dir.path()).output().expect("run");

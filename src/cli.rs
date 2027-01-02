@@ -18,6 +18,7 @@ Options:
   --ui <ui>            Output mode: plain or tui (default: auto)
   --show-tree <bool>   Show the task tree in the summary (tui)
   --show-output <bool> Show output blocks in the TUI
+  --progress <bool>    Gradient progress bar under the TUI header (default: false)
   --alternate-screen  Use the full-screen alternate screen instead of the
                       default inline block on the normal screen
   --concurrency <N>    Max concurrent tasks, 0 = unlimited (default: 0)
@@ -43,6 +44,7 @@ pub struct Cli {
     pub ui: Option<String>,
     pub show_tree: Option<bool>,
     pub show_output: Option<bool>,
+    pub progress: Option<bool>,
     pub alternate_screen: bool,
     pub concurrency: Option<usize>,
     pub log_dir: Option<PathBuf>,
@@ -88,6 +90,7 @@ where
         ui: None,
         show_tree: None,
         show_output: None,
+        progress: None,
         alternate_screen: false,
         concurrency: None,
         log_dir: None,
@@ -131,7 +134,7 @@ where
                         }
                         cli.ui = Some(value);
                     }
-                    "--show-tree" | "--show-output" => {
+                    "--show-tree" | "--show-output" | "--progress" => {
                         let value = take_value(name, inline, &mut args)?;
                         let parsed = match value.as_str() {
                             "true" => true,
@@ -144,8 +147,10 @@ where
                         };
                         if name == "--show-tree" {
                             cli.show_tree = Some(parsed);
-                        } else {
+                        } else if name == "--show-output" {
                             cli.show_output = Some(parsed);
+                        } else {
+                            cli.progress = Some(parsed);
                         }
                     }
                     "--alternate-screen" => {

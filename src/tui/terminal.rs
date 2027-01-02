@@ -198,6 +198,16 @@ fn reserved_structural(
     lines
 }
 
+fn structural_with_progress(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    show_output: bool,
+    progress: bool,
+) -> usize {
+    reserved_structural(order, results, show_tree, show_output) + usize::from(progress)
+}
+
 /// Clear the physical rows of `rect`, scoped to the inline block. Used when
 /// shrinking the viewport so rows outside the new viewport do not retain stale
 /// cells from the old block. Content above/below the block is untouched.
@@ -294,16 +304,81 @@ fn apply_resize(
     Ok(())
 }
 
-fn draw_frame(terminal: &mut TuiTerminal, lines: &[Line<'static>], header: &str) -> io::Result<()> {
+fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
+    let width = width.max(1);
+    let fraction = if total == 0 {
+        0.0
+    } else {
+        done as f64 / total as f64
+    };
+    let filled = (fraction * width as f64).round().clamp(0.0, width as f64) as usize;
+    let mut spans = Vec::with_capacity(width);
+    for index in 0..width {
+        if index < filled {
+            let t = if filled > 1 {
+                index as f64 / (filled - 1) as f64
+            } else {
+                0.0
+            };
+            spans.push(Span::styled("█", Style::default().fg(gradient_color(t))));
+        } else {
+            spans.push(Span::styled("░", Style::default().fg(Color::DarkGray)));
+        }
+    }
+    Line::from(spans)
+}
+
+fn gradient_color(t: f64) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let (r, g, b) = if t < 0.5 {
+        lerp_rgb((0, 120, 255), (0, 220, 255), t * 2.0)
+    } else {
+        lerp_rgb((0, 220, 255), (0, 220, 80), (t - 0.5) * 2.0)
+    };
+    Color::Rgb(r, g, b)
+}
+
+fn lerp_rgb(from: (u8, u8, u8), to: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
+    let channel = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+    (
+        channel(from.0, to.0),
+        channel(from.1, to.1),
+        channel(from.2, to.2),
+    )
+}
+
+fn draw_frame(
+    terminal: &mut TuiTerminal,
+    lines: &[Line<'static>],
+    header: &str,
+    progress: Option<(usize, usize)>,
+) -> io::Result<()> {
     terminal.draw(|frame| {
-        let chunks =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(frame.area());
+        let chunks = if progress.is_some() {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(0),
+            ])
+            .split(frame.area())
+        } else {
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(frame.area())
+        };
         let header_line = Line::from(Span::styled(
             header.to_string(),
             Style::default().fg(Color::DarkGray),
         ));
         frame.render_widget(Paragraph::new(header_line), chunks[0]);
-        frame.render_widget(Paragraph::new(Text::from(lines.to_vec())), chunks[1]);
+        if let Some((done, total)) = progress {
+            let bar = progress_line(done, total, chunks[1].width as usize);
+            frame.render_widget(Paragraph::new(bar), chunks[1]);
+        }
+        let graph_chunk = if progress.is_some() {
+            chunks[2]
+        } else {
+            chunks[1]
+        };
+        frame.render_widget(Paragraph::new(Text::from(lines.to_vec())), graph_chunk);
     })?;
     Ok(())
 }
@@ -311,6 +386,7 @@ fn draw_frame(terminal: &mut TuiTerminal, lines: &[Line<'static>], header: &str)
 /// Run the TUI until the engine finishes, then print the colored summary.
 /// Returns the process exit code (4 if not attached to a TTY or the cursor
 /// position cannot be determined for the inline UI).
+#[allow(clippy::too_many_arguments)]
 pub fn run_tui(
     spec: &Spec,
     order: &[String],
@@ -319,6 +395,7 @@ pub fn run_tui(
     initial_show_output: bool,
     alternate_screen: bool,
     spec_display: &str,
+    progress: bool,
 ) -> i32 {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!("cmdag: error: TUI requires an interactive terminal");
@@ -386,11 +463,12 @@ pub fn run_tui(
         }
         snapshot
     };
-    let structural = reserved_structural(
+    let structural = structural_with_progress(
         order,
         &initial_results,
         initial_show_tree,
         initial_show_output,
+        progress,
     );
 
     let (cols, rows) = size().unwrap_or((80, 24));
@@ -479,6 +557,18 @@ pub fn run_tui(
         let rows = rows.max(1);
         let width = usize::from(cols);
         let header = build_header(&results, &run_id, spec_path, width);
+        let progress_counts = if progress {
+            let total = results.len();
+            let done = results
+                .values()
+                .filter(|result| {
+                    matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped)
+                })
+                .count();
+            Some((done, total))
+        } else {
+            None
+        };
         let live_raws: Vec<String> = current.values().map(|live| live.raw.clone()).collect();
         // Use the summary width (header or content plus the timer slot), clamped
         // to the terminal, so live timers line up with the summary.
@@ -509,7 +599,7 @@ pub fn run_tui(
             Screen::Alternate => rows,
             Screen::Inline { .. } => viewport.height,
         };
-        let list_height = viewport_height.saturating_sub(1);
+        let list_height = viewport_height.saturating_sub(1 + u16::from(progress));
 
         if follow && list_height > 0 {
             if let Some(index) = live_line_index(&graph_lines, &current) {
@@ -532,7 +622,7 @@ pub fn run_tui(
             Vec::new()
         };
 
-        if draw_frame(&mut terminal, &visible, &header).is_err() {
+        if draw_frame(&mut terminal, &visible, &header, progress_counts).is_err() {
             break 1;
         }
 
@@ -570,8 +660,13 @@ pub fn run_tui(
                         show_output = !show_output;
                         // Grow/scroll (or shrink) the block so the live output
                         // tail has its reserved rows instead of being clipped.
-                        let structural =
-                            reserved_structural(order, &results, show_tree, show_output);
+                        let structural = structural_with_progress(
+                            order,
+                            &results,
+                            show_tree,
+                            show_output,
+                            progress,
+                        );
                         if apply_resize(
                             &mut terminal,
                             &mut screen,
@@ -587,8 +682,13 @@ pub fn run_tui(
                     }
                     KeyCode::Char('t') | KeyCode::Char('T') => {
                         show_tree = !show_tree;
-                        let structural =
-                            reserved_structural(order, &results, show_tree, show_output);
+                        let structural = structural_with_progress(
+                            order,
+                            &results,
+                            show_tree,
+                            show_output,
+                            progress,
+                        );
                         if apply_resize(
                             &mut terminal,
                             &mut screen,

@@ -117,6 +117,7 @@ fn run() -> AppResult<i32> {
                     &spec::display_path(&spec.path, home.as_deref())
                         .display()
                         .to_string(),
+                    options.progress,
                 ));
             }
 

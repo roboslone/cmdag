@@ -24,6 +24,7 @@ pub struct Options {
     pub ui: Option<String>,
     pub show_tree: bool,
     pub show_output: bool,
+    pub progress: bool,
     /// 0 means no limit.
     pub concurrency: usize,
     pub log_dir: PathBuf,
@@ -39,6 +40,7 @@ impl Default for Options {
             ui: None,
             show_tree: false,
             show_output: false,
+            progress: false,
             concurrency: 0,
             log_dir: PathBuf::from("/tmp/cmdag"),
             tail_lines: 5,
@@ -78,6 +80,8 @@ struct RawOptions {
     show_tree: Option<bool>,
     #[serde(default, alias = "show-output")]
     show_output: Option<bool>,
+    #[serde(default, alias = "progress")]
+    progress: Option<bool>,
     #[serde(default)]
     concurrency: Option<usize>,
     #[serde(default, alias = "log-dir")]
@@ -353,6 +357,7 @@ pub fn parse_spec(path: &Path, contents: &str) -> Result<Spec, String> {
         ui: raw.options.ui,
         show_tree: raw.options.show_tree.unwrap_or(false),
         show_output: raw.options.show_output.unwrap_or(false),
+        progress: raw.options.progress.unwrap_or(false),
         concurrency: raw.options.concurrency.unwrap_or(0),
         log_dir: raw
             .options

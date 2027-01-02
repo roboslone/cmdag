@@ -35,6 +35,7 @@ impl TuiSession {
             None,
             false,
             None,
+            false,
         )
     }
 
@@ -50,6 +51,7 @@ impl TuiSession {
             None,
             false,
             None,
+            false,
         )
     }
 
@@ -65,6 +67,7 @@ impl TuiSession {
             Some(prelude),
             false,
             None,
+            false,
         )
     }
 
@@ -80,12 +83,13 @@ impl TuiSession {
             None,
             true,
             None,
+            false,
         )
     }
 
     fn spawn_size(spec: &Path, log_dir: &Path, task: Option<&str>, cols: u16, rows: u16) -> Self {
         Self::spawn_inner(
-            spec, log_dir, task, cols, rows, false, false, None, false, None,
+            spec, log_dir, task, cols, rows, false, false, None, false, None, false,
         )
     }
 
@@ -101,6 +105,7 @@ impl TuiSession {
             None,
             false,
             None,
+            false,
         )
     }
 
@@ -116,6 +121,7 @@ impl TuiSession {
             None,
             false,
             None,
+            false,
         )
     }
 
@@ -131,6 +137,23 @@ impl TuiSession {
             None,
             false,
             Some(home),
+            false,
+        )
+    }
+
+    fn spawn_progress(spec: &Path, log_dir: &Path, task: &str, progress: bool) -> Self {
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            false,
+            None,
+            false,
+            None,
+            progress,
         )
     }
 
@@ -146,6 +169,7 @@ impl TuiSession {
         prelude: Option<&str>,
         alternate_screen: bool,
         home: Option<&Path>,
+        progress: bool,
     ) -> Self {
         let mut args = vec![
             env!("CARGO_BIN_EXE_cmdag").to_string(),
@@ -156,6 +180,10 @@ impl TuiSession {
             "--log-dir".to_string(),
             log_dir.display().to_string(),
         ];
+        if progress {
+            args.push("--progress".to_string());
+            args.push("true".to_string());
+        }
         if cli_show_tree {
             args.push("--show-tree".to_string());
             args.push("true".to_string());
@@ -1148,6 +1176,51 @@ fn tui_header_uses_tilde_for_home_spec() {
 
     session.send_bytes(b"\x03");
     let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn tui_progress_bar_enabled_and_hidden_by_default() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[tasks.done]\ncmd = \"echo done\"\n[tasks.work]\ncmd = \"sleep 10\"\n",
+    );
+    let log_dir = dir.path().join("logs");
+
+    let mut session = TuiSession::spawn_progress(&spec, &log_dir, "*", true);
+    assert!(
+        session.wait_for_live(&[b"done", b"[1/2]"], Duration::from_secs(10)),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    let raw_bytes = session.bytes();
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    assert!(
+        raw.contains("38;2;"),
+        "gradient RGB colors missing from progress bar:\n{raw}"
+    );
+    assert!(
+        raw.contains('█') && raw.contains('░'),
+        "progress bar missing filled/empty cells:\n{raw}"
+    );
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+
+    let mut default = TuiSession::spawn(&spec, &log_dir, "*");
+    assert!(
+        default.wait_for_live(&[b"done"], Duration::from_secs(10)),
+        "no live frame:\n{}",
+        dump(&default)
+    );
+    let screen = default.screen();
+    assert!(
+        !screen.contains('█') && !screen.contains('░'),
+        "progress bar shown by default:\n{screen}"
+    );
+
+    default.send_bytes(b"\x03");
+    let _ = default.wait_exit(Duration::from_secs(5));
 }
 
 fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
