@@ -304,7 +304,7 @@ fn apply_resize(
     Ok(())
 }
 
-fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
+pub(crate) fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
     let width = width.max(1);
     let fraction = if total == 0 {
         0.0

@@ -5,7 +5,7 @@
 pub(crate) mod graph;
 mod model;
 pub(crate) mod render;
-mod terminal;
+pub(crate) mod terminal;
 
 pub use terminal::run_tui;
 

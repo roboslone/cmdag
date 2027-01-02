@@ -6,6 +6,8 @@ use indexmap::IndexMap;
 
 use crate::exec::TaskResult;
 use crate::tui::graph::{self, FailedOutputPolicy, GraphOptions, TreeCommands};
+use crate::tui::terminal::progress_line;
+use ratatui::text::{Line, Text};
 
 /// Render the final summary: header, graph (including failed tasks), blank
 /// line, and fail blocks. The graph uses the shared renderer with the summary
@@ -34,7 +36,19 @@ pub fn print_summary(
         },
     );
     let failures = graph::render_fail_blocks(order, results, &layout, show_tree);
-    let text = graph::render_frame(header, &graph, &failures);
+    let frame = graph::render_frame(header, &graph, &failures);
+    // Keep the filled progress bar under the header in the summary so the
+    // graph/text stays at the same row instead of jumping up when the bar is
+    // omitted.
+    let width = header.chars().count().max(1);
+    let bar = progress_line(results.len(), results.len(), width);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(frame.lines.len() + 1);
+    if let Some(first) = frame.lines.first() {
+        lines.push(first.clone());
+    }
+    lines.push(bar);
+    lines.extend(frame.lines.iter().skip(1).cloned());
+    let text = Text::from(lines);
     let ansi = graph::render_text_ansi(&text);
     out.write_all(ansi.as_bytes())
 }
@@ -336,6 +350,29 @@ mod tests {
     }
 
     #[test]
+    fn summary_includes_filled_progress_bar_under_header() {
+        let results = parity_results();
+        let order: Vec<String> = ["many", "few", "bad", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let header = "[2/5] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+
+        assert_eq!(stripped.first().map(String::as_str), Some(header));
+        let bar = stripped.get(1).expect("bar line");
+        assert_eq!(bar.chars().count(), header.chars().count());
+        assert!(bar.chars().all(|c| c == '―'), "bar should be filled: {bar:?}");
+        assert!(
+            stripped.get(2).is_some_and(|line| line.contains("many")),
+            "graph should follow the bar: {stripped:#?}"
+        );
+    }
+
+    #[test]
     fn summary_output_starts_with_header() {
         let mut results = IndexMap::new();
         results.insert(
@@ -560,7 +597,7 @@ mod tests {
             .iter()
             .position(|line| line.is_empty())
             .expect("blank line before fail blocks");
-        let graph = &stripped[1..sep];
+        let graph = &stripped[2..sep];
         let fail = &stripped[sep + 1..];
 
         assert!(
@@ -623,7 +660,7 @@ mod tests {
             .iter()
             .position(|line| line.is_empty())
             .expect("blank line before fail blocks");
-        let graph = &stripped[1..sep];
+        let graph = &stripped[2..sep];
         let fail = &stripped[sep + 1..];
 
         assert!(
@@ -672,7 +709,7 @@ mod tests {
             .iter()
             .position(|line| line.is_empty())
             .expect("blank line before fail blocks");
-        let summary_graph = &stripped[1..sep];
+        let summary_graph = &stripped[2..sep];
 
         let layout = graph::graph_layout(&order, &results, header, false, &[]);
         let rendered = graph::render_graph(
