@@ -320,9 +320,9 @@ fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
             } else {
                 0.0
             };
-            spans.push(Span::styled("█", Style::default().fg(gradient_color(t))));
+            spans.push(Span::styled("–", Style::default().fg(gradient_color(t))));
         } else {
-            spans.push(Span::styled("░", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("–", Style::default().fg(Color::DarkGray)));
         }
     }
     Line::from(spans)
@@ -370,7 +370,7 @@ fn draw_frame(
         ));
         frame.render_widget(Paragraph::new(header_line), chunks[0]);
         if let Some((done, total)) = progress {
-            let bar = progress_line(done, total, chunks[1].width as usize);
+            let bar = progress_line(done, total, graph::plain_width(header));
             frame.render_widget(Paragraph::new(bar), chunks[1]);
         }
         let graph_chunk = if progress.is_some() {
