@@ -28,7 +28,8 @@ use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::graph::{
-    self, live_line_index, FailedOutputPolicy, GraphOptions, TreeCommands, OUTPUT_TAIL_LINES,
+    self, live_line_index, timer_column_end, FailedOutputPolicy, GraphOptions, TreeCommands,
+    OUTPUT_TAIL_LINES,
 };
 use super::model::{build_header, structural_max};
 use crate::exec::{self, Engine, ExecutionOptions, TaskResult, TaskStatus};
@@ -304,7 +305,14 @@ fn apply_resize(
     Ok(())
 }
 
-pub(crate) fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
+/// Progress bar with a failure color: the filled portion is solid red when
+/// `failed`, unfilled cells stay dark gray. The fill percentage is unchanged.
+pub(crate) fn progress_line_with_status(
+    done: usize,
+    total: usize,
+    width: usize,
+    failed: bool,
+) -> Line<'static> {
     let width = width.max(1);
     let fraction = if total == 0 {
         0.0
@@ -313,15 +321,20 @@ pub(crate) fn progress_line(done: usize, total: usize, width: usize) -> Line<'st
     };
     let filled = (fraction * width as f64).round().clamp(0.0, width as f64) as usize;
     // Fixed gradient across the whole bar: position `i` always uses the same
-    // filled color, independent of how much of the bar is filled.
+    // filled color, independent of how much of the bar is filled. On failure
+    // the filled prefix is red instead of the gradient.
     let filled_colors: Vec<Color> = (0..width)
         .map(|index| {
-            let t = if width > 1 {
-                index as f64 / (width - 1) as f64
+            if failed {
+                Color::Rgb(255, 0, 0)
             } else {
-                0.0
-            };
-            gradient_color(t)
+                let t = if width > 1 {
+                    index as f64 / (width - 1) as f64
+                } else {
+                    0.0
+                };
+                gradient_color(t)
+            }
         })
         .collect();
     let mut spans = Vec::with_capacity(width);
@@ -360,6 +373,8 @@ fn draw_frame(
     lines: &[Line<'static>],
     header: &str,
     progress: Option<(usize, usize)>,
+    progress_width: usize,
+    progress_failed: bool,
 ) -> io::Result<()> {
     terminal.draw(|frame| {
         let chunks = if progress.is_some() {
@@ -378,7 +393,7 @@ fn draw_frame(
         ));
         frame.render_widget(Paragraph::new(header_line), chunks[0]);
         if let Some((done, total)) = progress {
-            let bar = progress_line(done, total, graph::plain_width(header));
+            let bar = progress_line_with_status(done, total, progress_width, progress_failed);
             frame.render_widget(Paragraph::new(bar), chunks[1]);
         }
         let graph_chunk = if progress.is_some() {
@@ -540,6 +555,7 @@ pub fn run_tui(
 
     let mut show_tree = initial_show_tree;
     let mut show_output = initial_show_output;
+    let mut show_progress = progress;
     let mut offset = 0usize;
     let mut follow = true;
     let mut spinner_frame = 0usize;
@@ -565,7 +581,7 @@ pub fn run_tui(
         let rows = rows.max(1);
         let width = usize::from(cols);
         let header = build_header(&results, &run_id, spec_path, width);
-        let progress_counts = if progress {
+        let progress_counts = if show_progress {
             let total = results.len();
             let done = results
                 .values()
@@ -607,7 +623,7 @@ pub fn run_tui(
             Screen::Alternate => rows,
             Screen::Inline { .. } => viewport.height,
         };
-        let list_height = viewport_height.saturating_sub(1 + u16::from(progress));
+        let list_height = viewport_height.saturating_sub(1 + u16::from(show_progress));
 
         if follow && list_height > 0 {
             if let Some(index) = live_line_index(&graph_lines, &current) {
@@ -630,7 +646,20 @@ pub fn run_tui(
             Vec::new()
         };
 
-        if draw_frame(&mut terminal, &visible, &header, progress_counts).is_err() {
+        let bar_width = timer_column_end(&results, Some(&current), &layout, show_tree);
+        let any_failed = results
+            .values()
+            .any(|result| result.status == TaskStatus::Failed);
+        if draw_frame(
+            &mut terminal,
+            &visible,
+            &header,
+            progress_counts,
+            bar_width,
+            any_failed,
+        )
+        .is_err()
+        {
             break 1;
         }
 
@@ -673,7 +702,7 @@ pub fn run_tui(
                             &results,
                             show_tree,
                             show_output,
-                            progress,
+                            show_progress,
                         );
                         if apply_resize(
                             &mut terminal,
@@ -695,7 +724,29 @@ pub fn run_tui(
                             &results,
                             show_tree,
                             show_output,
-                            progress,
+                            show_progress,
+                        );
+                        if apply_resize(
+                            &mut terminal,
+                            &mut screen,
+                            &mut viewport,
+                            cols,
+                            rows,
+                            structural,
+                        )
+                        .is_err()
+                        {
+                            break 1;
+                        }
+                    }
+                    KeyCode::Char('p') | KeyCode::Char('P') => {
+                        show_progress = !show_progress;
+                        let structural = structural_with_progress(
+                            order,
+                            &results,
+                            show_tree,
+                            show_output,
+                            show_progress,
                         );
                         if apply_resize(
                             &mut terminal,
@@ -741,7 +792,13 @@ pub fn run_tui(
                     let (cols, rows) = size().unwrap_or((80, 24));
                     let structural = {
                         let (results, _) = engine.snapshot_live();
-                        reserved_structural(order, &results, show_tree, show_output)
+                        structural_with_progress(
+                            order,
+                            &results,
+                            show_tree,
+                            show_output,
+                            show_progress,
+                        )
                     };
                     if apply_resize(
                         &mut terminal,
@@ -793,7 +850,7 @@ pub fn run_tui(
     let width = usize::from(cols.max(1));
     let header = build_header(&results, &run_id, spec_path, width);
     let mut out = io::stdout();
-    let _ = summary::print_summary(order, &results, show_tree, &header, &mut out);
+    let _ = summary::print_summary(order, &results, show_tree, &header, show_progress, &mut out);
     let _ = out.flush();
 
     restore_signal_handlers();
@@ -811,7 +868,7 @@ mod progress_tests {
 
     #[test]
     fn gradient_is_fixed_across_full_bar() {
-        let line = progress_line(5, 10, 10);
+        let line = progress_line_with_status(5, 10, 10, false);
         assert_eq!(line.spans.len(), 10);
         for (index, span) in line.spans.iter().take(5).enumerate() {
             assert_eq!(span.content.as_ref(), "―");
@@ -823,5 +880,23 @@ mod progress_tests {
         }
         // The last filled dash is position 4/9, not the gradient's end.
         assert_ne!(line.spans[4].style.fg, Some(gradient_color(1.0)));
+    }
+
+    #[test]
+    fn failure_colors_filled_portion_red_and_keeps_fill() {
+        let line = progress_line_with_status(5, 10, 10, true);
+        assert_eq!(line.spans.len(), 10);
+        for (index, span) in line.spans.iter().take(5).enumerate() {
+            assert_eq!(span.content.as_ref(), "―");
+            assert_eq!(
+                span.style.fg,
+                Some(Color::Rgb(255, 0, 0)),
+                "filled cell {index} should be red"
+            );
+        }
+        for span in line.spans.iter().skip(5) {
+            assert_eq!(span.content.as_ref(), "―");
+            assert_eq!(span.style.fg, Some(Color::DarkGray));
+        }
     }
 }

@@ -147,6 +147,38 @@ pub fn graph_layout_fixed(
     }
 }
 
+/// Last column of the timer slot across the live graph, i.e. the width the
+/// progress bar should use so it ends where the timers end. The timer starts
+/// at `width - 15` for both task and command rows; the end depends on the
+/// longest timer currently rendered. Outputs are excluded so a long output
+/// line cannot widen the bar past the timer column.
+pub fn timer_column_end(
+    results: &IndexMap<String, TaskResult>,
+    current: Option<&IndexMap<String, LiveCommand>>,
+    layout: &GraphLayout,
+    show_tree: bool,
+) -> usize {
+    let mut max_timer = 0usize;
+    for result in results.values() {
+        max_timer = max_timer.max(format_duration(result.duration()).chars().count());
+        if show_tree {
+            for command in &result.commands {
+                max_timer = max_timer.max(format_duration(command.duration).chars().count());
+            }
+        }
+    }
+    if let Some(current) = current {
+        for live in current.values() {
+            max_timer = max_timer.max(format_duration(live.start.elapsed()).chars().count());
+        }
+    }
+    let timer_start = layout.width.saturating_sub(15);
+    timer_start
+        .saturating_add(max_timer)
+        .min(layout.width)
+        .max(1)
+}
+
 pub(crate) fn plain_width(text: &str) -> usize {
     let plain = strip_ansi_escapes::strip_str(text);
     UnicodeWidthStr::width(plain.as_str())
@@ -686,21 +718,25 @@ fn write_sgr(out: &mut String, style: (Option<Color>, Modifier)) {
         out.push_str("\x1b[0m");
         return;
     }
-    let mut codes: Vec<&str> = Vec::new();
+    let mut codes: Vec<String> = Vec::new();
     if modifiers.contains(Modifier::BOLD) {
-        codes.push("1");
+        codes.push("1".to_string());
     }
     if modifiers.contains(Modifier::DIM) {
-        codes.push("2");
+        codes.push("2".to_string());
     }
     if modifiers.contains(Modifier::ITALIC) {
-        codes.push("3");
+        codes.push("3".to_string());
     }
     if modifiers.contains(Modifier::UNDERLINED) {
-        codes.push("4");
+        codes.push("4".to_string());
     }
     if let Some(fg) = fg {
-        codes.push(fg_code(fg));
+        codes.push(match fg {
+            Color::Rgb(r, g, b) => format!("38;2;{r};{g};{b}"),
+            Color::Indexed(index) => format!("38;5;{index}"),
+            other => fg_code(other).to_string(),
+        });
     }
     out.push_str("\x1b[");
     out.push_str(&codes.join(";"));

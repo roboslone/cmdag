@@ -4,9 +4,9 @@ use std::io::{self, Write};
 
 use indexmap::IndexMap;
 
-use crate::exec::TaskResult;
+use crate::exec::{TaskResult, TaskStatus};
 use crate::tui::graph::{self, FailedOutputPolicy, GraphOptions, TreeCommands};
-use crate::tui::terminal::progress_line;
+use crate::tui::terminal::progress_line_with_status;
 use ratatui::text::{Line, Text};
 
 /// Render the final summary: header, graph (including failed tasks), blank
@@ -18,6 +18,7 @@ pub fn print_summary(
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
     header: &str,
+    show_progress: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let layout = graph::graph_layout(order, results, header, show_tree, &[]);
@@ -37,17 +38,19 @@ pub fn print_summary(
     );
     let failures = graph::render_fail_blocks(order, results, &layout, show_tree);
     let frame = graph::render_frame(header, &graph, &failures);
-    // Keep the filled progress bar under the header in the summary so the
-    // graph/text stays at the same row instead of jumping up when the bar is
-    // omitted.
-    let width = header.chars().count().max(1);
-    let bar = progress_line(results.len(), results.len(), width);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(frame.lines.len() + 1);
-    if let Some(first) = frame.lines.first() {
-        lines.push(first.clone());
+    // Keep the filled progress bar under the header in the summary when the
+    // live bar was enabled, so the graph/text stays at the same row instead of
+    // jumping up when the bar is omitted. The summary bar is full and uses the
+    // summary header width; it turns red if any task failed.
+    let mut lines: Vec<Line<'static>> = frame.lines.to_vec();
+    if show_progress {
+        let width = header.chars().count().max(1);
+        let failed = results
+            .values()
+            .any(|result| result.status == TaskStatus::Failed);
+        let bar = progress_line_with_status(results.len(), results.len(), width, failed);
+        lines.insert(1, bar);
     }
-    lines.push(bar);
-    lines.extend(frame.lines.iter().skip(1).cloned());
     let text = Text::from(lines);
     let ansi = graph::render_text_ansi(&text);
     out.write_all(ansi.as_bytes())
@@ -135,6 +138,7 @@ mod tests {
             &results,
             true,
             "[0/1] run-123 /tmp/spec.toml",
+            false,
             &mut out,
         )
         .unwrap();
@@ -173,6 +177,7 @@ mod tests {
             &results,
             true,
             "[0/1] run-123 /tmp/spec.toml",
+            false,
             &mut out,
         )
         .unwrap();
@@ -202,7 +207,7 @@ mod tests {
         results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
         let order = ["ok".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, &mut out).unwrap();
+        print_summary(&order, &results, false, header, false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
 
         assert!(
@@ -260,7 +265,7 @@ mod tests {
             .map(|name| (*name).to_string())
             .collect::<Vec<_>>();
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, &mut out).unwrap();
+        print_summary(&order, &results, false, header, false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
         let line_for = |name: &str| {
@@ -321,7 +326,7 @@ mod tests {
             .map(|name| (*name).to_string())
             .collect::<Vec<_>>();
         let mut out = Vec::new();
-        print_summary(&order, &results, false, "header", &mut out).unwrap();
+        print_summary(&order, &results, false, "header", false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let plain = strip_ansi(&text);
         assert!(
@@ -358,17 +363,97 @@ mod tests {
             .collect();
         let header = "[2/5] run-123 /tmp/spec.toml";
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, &mut out).unwrap();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
 
         assert_eq!(stripped.first().map(String::as_str), Some(header));
         let bar = stripped.get(1).expect("bar line");
         assert_eq!(bar.chars().count(), header.chars().count());
-        assert!(bar.chars().all(|c| c == '―'), "bar should be filled: {bar:?}");
+        assert!(
+            bar.chars().all(|c| c == '―'),
+            "bar should be filled: {bar:?}"
+        );
         assert!(
             stripped.get(2).is_some_and(|line| line.contains("many")),
             "graph should follow the bar: {stripped:#?}"
+        );
+    }
+
+    #[test]
+    fn summary_bar_is_red_when_any_task_failed() {
+        let results = parity_results();
+        let order: Vec<String> = ["many", "few", "bad", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let header = "[2/5] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("\u{1b}[38;2;255;0;0m"),
+            "summary bar should be red when a task failed: {text:?}"
+        );
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        let bar = stripped.get(1).expect("bar line");
+        assert!(
+            bar.chars().all(|c| c == '―') && !bar.is_empty(),
+            "summary bar should still be filled: {bar:?}"
+        );
+    }
+
+    #[test]
+    fn summary_bar_is_gradient_without_failures() {
+        let mut results = IndexMap::new();
+        results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+        let order = vec!["ok".to_string()];
+        let header = "[1/1] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("\u{1b}[38;2;"),
+            "summary bar should use the RGB gradient: {text:?}"
+        );
+        assert!(
+            !text.contains("\u{1b}[38;2;255;0;0m"),
+            "summary bar should not be red without failures: {text:?}"
+        );
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        let bar = stripped.get(1).expect("bar line");
+        assert!(
+            bar.chars().all(|c| c == '―') && !bar.is_empty(),
+            "summary bar should be filled: {bar:?}"
+        );
+    }
+
+    #[test]
+    fn summary_omits_progress_bar_when_disabled() {
+        let results = parity_results();
+        let order: Vec<String> = ["many", "few", "bad", "skip", "pending"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        let header = "[2/5] run-123 /tmp/spec.toml";
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, false, &mut out).unwrap();
+        let stripped: Vec<String> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(strip_ansi)
+            .collect();
+
+        assert_eq!(stripped.first().map(String::as_str), Some(header));
+        assert!(
+            stripped.get(1).is_some_and(|line| line.contains("many")),
+            "graph should follow the header without a bar: {stripped:#?}"
+        );
+        assert!(
+            !stripped
+                .iter()
+                .any(|line| line.trim_end().chars().all(|c| c == '―') && !line.is_empty()),
+            "summary should not contain a bar: {stripped:#?}"
         );
     }
 
@@ -381,7 +466,7 @@ mod tests {
         );
         let order = ["a".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, false, "[1/1] hdr", &mut out).unwrap();
+        print_summary(&order, &results, false, "[1/1] hdr", false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("\x1b[90m[1/1] hdr\x1b[0m"), "{text:?}");
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
@@ -398,7 +483,7 @@ mod tests {
         );
         let order = ["a".to_string()];
         let mut out = Vec::new();
-        print_summary(&order, &results, false, &header, &mut out).unwrap();
+        print_summary(&order, &results, false, &header, false, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
 
@@ -444,6 +529,7 @@ mod tests {
             &results,
             true,
             "[0/1] run-123 /tmp/spec.toml",
+            false,
             &mut out,
         )
         .unwrap();
@@ -526,6 +612,7 @@ mod tests {
             &results,
             true,
             "[0/1] run-123 /tmp/spec.toml",
+            false,
             &mut out,
         )
         .unwrap();
@@ -587,7 +674,7 @@ mod tests {
             .collect::<Vec<_>>();
         let header = "[2/5] run-123 /tmp/spec.toml";
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, &mut out).unwrap();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
         let stripped: Vec<String> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -650,7 +737,7 @@ mod tests {
         let order = vec!["bad".to_string()];
         let header = "[0/1] run-123 /tmp/spec.toml";
         let mut out = Vec::new();
-        print_summary(&order, &results, true, header, &mut out).unwrap();
+        print_summary(&order, &results, true, header, true, &mut out).unwrap();
         let stripped: Vec<String> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -699,7 +786,7 @@ mod tests {
             .collect::<Vec<_>>();
         let header = "[2/5] run-123 /tmp/spec.toml";
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, &mut out).unwrap();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
         let stripped: Vec<String> = String::from_utf8(out)
             .unwrap()
             .lines()

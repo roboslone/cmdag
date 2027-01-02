@@ -318,6 +318,21 @@ impl TuiSession {
         }
     }
 
+    /// Wait until the predicate holds on the current screen.
+    fn wait_for_screen(&mut self, predicate: impl Fn(&str) -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let screen = self.screen();
+            if predicate(&screen) {
+                return true;
+            }
+            if !self.alive() || Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_exit(&mut self, timeout: Duration) -> Option<i32> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -1199,12 +1214,19 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
         .iter()
         .position(|line| line.trim_start().starts_with('['))
         .expect("header line");
-    let header_width = lines[header_idx].trim_end().chars().count();
     let bar = lines[header_idx + 1].trim_end();
     let bar_width = bar.chars().filter(|c| *c == '―').count();
+    let timer_line = lines
+        .iter()
+        .find(|line| line.contains("0.0s") && !line.trim_start().starts_with('['))
+        .expect("timer line");
+    let timer_width = timer_line.trim_end().chars().count();
+    // The bar must stop at the timer column (33 here), not the header display
+    // width (45) or the full header width (123). The old assertion used the
+    // header width, which encoded the bug this fix addresses.
     assert_eq!(
-        bar_width, header_width,
-        "bar should stop where the header stops:\n{screen}"
+        bar_width, timer_width,
+        "bar should stop at the timer column, not the header:\n{screen}"
     );
     assert!(
         bar.chars().all(|c| c == '―'),
@@ -1240,6 +1262,236 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
 
     default.send_bytes(b"\x03");
     let _ = default.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn progress_bar_toggle_p_p_controls_live_and_summary() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[tasks.done]\ncmd = \"echo done\"\n[tasks.work]\ncmd = \"sleep 10\"\n",
+    );
+    let log_dir = dir.path().join("logs");
+    let has_bar = |screen: &str| {
+        screen.lines().any(|line| {
+            let line = line.trim_end();
+            !line.is_empty() && line.chars().all(|c| c == '―')
+        })
+    };
+    let live_frame = |session: &mut TuiSession| {
+        session.wait_for_live(&[b"done", b"[1/2]"], Duration::from_secs(10))
+    };
+
+    // p: live bar appears, and the summary includes it at exit.
+    let mut session = TuiSession::spawn(&spec, &log_dir, "*");
+    assert!(
+        live_frame(&mut session),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    assert!(
+        !session.wait_for_screen(|s| has_bar(s), Duration::from_secs(1)),
+        "bar should be hidden by default:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"p");
+    assert!(
+        session.wait_for_screen(|s| has_bar(s), Duration::from_secs(5)),
+        "bar did not appear after p:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+    let screen = session.screen();
+    assert!(
+        has_bar(&screen),
+        "summary should include the bar after p:\n{screen}"
+    );
+
+    // P (uppercase) toggles the same way, and the summary includes it.
+    let mut session = TuiSession::spawn(&spec, &log_dir, "*");
+    assert!(
+        live_frame(&mut session),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    assert!(
+        !session.wait_for_screen(|s| has_bar(s), Duration::from_secs(1)),
+        "bar should be hidden by default:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"P");
+    assert!(
+        session.wait_for_screen(|s| has_bar(s), Duration::from_secs(5)),
+        "bar did not appear after P:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+    let screen = session.screen();
+    assert!(
+        has_bar(&screen),
+        "summary should include the bar after P:\n{screen}"
+    );
+
+    // p then P: off, summary omits it.
+    let mut session = TuiSession::spawn(&spec, &log_dir, "*");
+    assert!(
+        live_frame(&mut session),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    assert!(
+        !session.wait_for_screen(|s| has_bar(s), Duration::from_secs(1)),
+        "bar should be hidden by default:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"p");
+    assert!(
+        session.wait_for_screen(|s| has_bar(s), Duration::from_secs(5)),
+        "bar did not appear after p:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"P");
+    assert!(
+        session.wait_for_screen(|s| !has_bar(s), Duration::from_secs(5)),
+        "bar did not disappear after P:\n{}",
+        dump(&session)
+    );
+    session.send_bytes(b"\x03");
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
+    let screen = session.screen();
+    assert!(
+        !has_bar(&screen),
+        "summary should omit the bar after toggling off:\n{screen}"
+    );
+}
+
+#[test]
+fn progress_bar_turns_red_when_a_task_fails() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(
+        &dir,
+        "[tasks.bad]\ncmd = \"sleep 1; exit 1\"\n[tasks.work]\ncmd = \"sleep 5\"\n",
+    );
+    let log_dir = dir.path().join("logs");
+    let mut session = TuiSession::spawn_progress(&spec, &log_dir, "*", true);
+
+    // Poll the raw stream while the process is still alive: the summary is not
+    // printed yet, so a red bar here can only be the live frame.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_red = false;
+    while Instant::now() < deadline {
+        let bytes = session.bytes();
+        let raw = String::from_utf8_lossy(&bytes);
+        if raw.contains("\u{1b}[38;2;255;0;0m") {
+            saw_red = true;
+            break;
+        }
+        if !session.alive() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_red,
+        "bar should turn red while running:\n{}",
+        String::from_utf8_lossy(&session.bytes())
+    );
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn progress_bar_aligns_with_timer_column() {
+    let dir = TempDir::new().unwrap();
+    let spec_path = dir
+        .path()
+        .join("this-is-a-very-long-spec-file-name-for-the-tui-alignment-test.toml");
+    std::fs::write(
+        &spec_path,
+        "[tasks.very-long-task-name]\ncmd = \"sleep 30\"\n[tasks.x]\ncmd = \"echo x\"\n",
+    )
+    .unwrap();
+    let log_dir = dir.path().join("logs");
+    let mut session = TuiSession::spawn_progress(&spec_path, &log_dir, "*", true);
+
+    assert!(
+        session.wait_for_live(
+            &[b"very-long-task-name", b"\xE2\x80\x95", b"10.0s"],
+            Duration::from_secs(40)
+        ),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    let screen = session.screen();
+    let lines: Vec<&str> = screen.lines().collect();
+    let header_idx = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .expect("header line");
+    let bar = lines
+        .iter()
+        .skip(header_idx + 1)
+        .find(|line| line.trim_end().chars().all(|c| c == '―'))
+        .expect("all-dash bar line")
+        .trim_end();
+    // `char_indices` yields byte offsets, which are wrong for the
+    // multibyte `―` bar; compare cell counts instead.
+    let bar_end = bar.chars().count().saturating_sub(1);
+    let timer_line = lines
+        .iter()
+        .find(|line| line.contains("10.0s") && !line.trim_start().starts_with('['))
+        .expect("timer line:\n{screen}");
+    let timer_end = timer_line.trim_end().chars().count().saturating_sub(1);
+    assert_eq!(
+        bar_end, timer_end,
+        "bar should end at the timer column:\n{screen}"
+    );
+    assert_eq!(
+        bar.chars().filter(|c| *c == '―').count(),
+        timer_line.trim_end().chars().count(),
+        "bar width should match the graph width:\n{screen}"
+    );
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
+}
+
+#[test]
+fn summary_keeps_filled_progress_bar_under_header() {
+    let dir = TempDir::new().unwrap();
+    let spec = write_spec(&dir, "[tasks.done]\ncmd = \"echo done\"\n");
+    let log_dir = dir.path().join("logs");
+    let mut session = TuiSession::spawn_progress(&spec, &log_dir, "done", true);
+    assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(0));
+    let screen = session.screen();
+    let lines: Vec<&str> = screen.lines().collect();
+    let header_idx = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .expect("summary header line");
+    let bar = lines
+        .get(header_idx + 1)
+        .expect("summary bar line")
+        .trim_end();
+    assert!(
+        bar.chars().all(|c| c == '―') && !bar.is_empty(),
+        "summary bar should be filled: {bar:?}\n{screen}"
+    );
+    assert_eq!(
+        bar.chars().count(),
+        lines[header_idx].chars().count(),
+        "summary bar should match the header width:\n{screen}"
+    );
+    assert!(
+        lines
+            .iter()
+            .skip(header_idx + 2)
+            .any(|line| line.contains("done")),
+        "summary graph should follow the bar:\n{screen}"
+    );
 }
 
 fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {

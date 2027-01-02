@@ -50,10 +50,10 @@ cmdag --ui tui --show-tree 'failed:*'
 ```
 
 Options: `--spec <path>`, `--ui plain|tui`, `--concurrency <n>` (0 = unlimited),
-`--log-dir <dir>`, `--tail-lines <n>`, `--show-tree`, `--show-output`, `--dir <dir>`,
-and positional glob patterns. Spec options use the same names in kebab-case
-(`log-dir`, `tail-lines`, `show-tree`, `show-output`, `concurrency`, `dir`, `env`,
-`ui`). CLI > spec > default.
+`--log-dir <dir>`, `--tail-lines <n>`, `--show-tree`, `--show-output`,
+`--progress <bool>`, `--dir <dir>`, and positional glob patterns. Spec options
+use the same names in kebab-case (`log-dir`, `tail-lines`, `show-tree`,
+`show-output`, `progress`, `concurrency`, `dir`, `env`, `ui`). CLI > spec > default.
 
 Spec discovery, in order: `--spec` path, `./tasks.toml`, `$HOME/.config/cmdag/tasks.toml`,
 `$HOME/.config/dotfiles/cmdag/tasks.toml`, then up to 10 parent directories. A
@@ -66,6 +66,7 @@ directory passed as `--spec` is invalid (exit 4); a missing spec exits 3.
 ui = "plain"              # tui | plain; omitted = auto (plain when not a TTY or TERM=dumb)
 show-tree = false
 show-output = false
+progress = false            # show the TUI progress bar
 concurrency = 0           # 0 = no limit
 log-dir = "/tmp/cmdag"
 tail-lines = 5
@@ -130,10 +131,16 @@ glob metacharacters or control characters, and are capped at 128 characters.
 ## TUI
 
 Use `--ui tui` (or let it auto-select on a TTY). `T` toggles the tree/completed
-commands, `O` toggles output blocks, arrows/`j`/`k`/PageUp/PageDown/Home/End
+commands, `O` toggles output blocks, `p`/`P` toggle the progress bar, arrows/`j`/`k`/PageUp/PageDown/Home/End
 scroll, and `g` returns to the live entry. The default view is minimal (task line
 + running command); tree view shows completed commands for running and finished
-tasks plus pending commands as dim `·` with a blank timer. TUI task titles
+tasks plus pending commands as dim `·` with a blank timer. The progress bar is
+off by default and enabled with `--progress true` or `[options] progress = true`.
+It sits under the header as `―` dashes: a fixed per-position gradient (first dash
+blue, last position green) over the filled prefix, DarkGray for the unfilled part,
+and solid red when any task has failed. Its width follows the timer column, not
+the header. The summary includes the bar only when it was enabled (or toggled on)
+at exit; that bar is full width under the summary header and red on failure. TUI task titles
 include a completed-command counter for running and failed tasks (`n/total`,
 counting only successfully completed commands; the running command and any
 failed command are not counted, and conditions are not counted). Pending,
