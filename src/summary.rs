@@ -48,7 +48,8 @@ pub fn print_summary(
         let failed = results
             .values()
             .any(|result| result.status == TaskStatus::Failed);
-        let bar = progress_line_with_status(results.len(), results.len(), width, failed);
+        let (done, total) = crate::exec::command_progress(results);
+        let bar = progress_line_with_status(done, total, width, failed);
         lines.insert(1, bar);
     }
     let text = Text::from(lines);
@@ -355,24 +356,34 @@ mod tests {
     }
 
     #[test]
-    fn summary_includes_filled_progress_bar_under_header() {
+    fn summary_includes_progress_bar_under_header() {
         let results = parity_results();
+        let (done, total) = crate::exec::command_progress(&results);
         let order: Vec<String> = ["many", "few", "bad", "skip", "pending"]
             .iter()
             .map(|name| (*name).to_string())
             .collect();
-        let header = "[2/5] run-123 /tmp/spec.toml";
+        let header = format!("[{done}/{total}] run-123 /tmp/spec.toml");
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, true, &mut out).unwrap();
+        print_summary(&order, &results, false, &header, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
 
-        assert_eq!(stripped.first().map(String::as_str), Some(header));
+        assert_eq!(stripped.first().map(String::as_str), Some(header.as_str()));
         let bar = stripped.get(1).expect("bar line");
         assert_eq!(bar.chars().count(), header.chars().count());
         assert!(
             bar.chars().all(|c| c == '―'),
-            "bar should be filled: {bar:?}"
+            "bar should be filled characters: {bar:?}"
+        );
+        let bar_raw = text.lines().nth(1).expect("bar line");
+        assert!(
+            bar_raw.contains("\u{1b}[38;2;"),
+            "partial bar should use the RGB gradient: {bar_raw:?}"
+        );
+        assert!(
+            bar_raw.contains("\u{1b}[90m"),
+            "partial bar should have a dark-gray remainder: {bar_raw:?}"
         );
         assert!(
             stripped.get(2).is_some_and(|line| line.contains("many")),
@@ -383,13 +394,14 @@ mod tests {
     #[test]
     fn summary_bar_is_red_when_any_task_failed() {
         let results = parity_results();
+        let (done, total) = crate::exec::command_progress(&results);
         let order: Vec<String> = ["many", "few", "bad", "skip", "pending"]
             .iter()
             .map(|name| (*name).to_string())
             .collect();
-        let header = "[2/5] run-123 /tmp/spec.toml";
+        let header = format!("[{done}/{total}] run-123 /tmp/spec.toml");
         let mut out = Vec::new();
-        print_summary(&order, &results, false, header, true, &mut out).unwrap();
+        print_summary(&order, &results, false, &header, true, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(
             text.contains("\u{1b}[38;2;255;0;0m"),
@@ -399,14 +411,26 @@ mod tests {
         let bar = stripped.get(1).expect("bar line");
         assert!(
             bar.chars().all(|c| c == '―') && !bar.is_empty(),
-            "summary bar should still be filled: {bar:?}"
+            "summary bar should still be present: {bar:?}"
+        );
+        let bar_raw = text.lines().nth(1).expect("bar line");
+        assert!(
+            bar_raw.contains("\u{1b}[90m"),
+            "failed partial bar should have a dark-gray remainder: {bar_raw:?}"
         );
     }
 
     #[test]
     fn summary_bar_is_gradient_without_failures() {
         let mut results = IndexMap::new();
-        results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+        results.insert(
+            "ok".to_string(),
+            task(
+                "ok",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo ok", &[])],
+            ),
+        );
         let order = vec!["ok".to_string()];
         let header = "[1/1] run-123 /tmp/spec.toml";
         let mut out = Vec::new();

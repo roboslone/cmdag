@@ -464,11 +464,13 @@ fn tui_live_header_shows_counters() {
     let dir = TempDir::new().unwrap();
     let spec = write_spec(
         &dir,
-        "[options]\nshow-tree = false\nshow-output = false\n\n[tasks.fast]\ncmd = \"true\"\n\n[tasks.slow]\ndependencies = [\"fast\"]\ncmd = \"sleep 3\"\n",
+        "[options]\nshow-tree = false\nshow-output = false\n\n[tasks.fast]\ncmd = \"true\"\n\n[tasks.slow]\ndependencies = [\"fast\"]\ncmd = [\"true\", \"sleep 3\"]\n",
     );
     let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "slow");
+    // fast has one command and slow has two: after fast and slow's first
+    // command the command-based header is 2/3 (task-based would show 1/2).
     assert!(
-        session.wait_for_live(&[b"slow", b"[1/2]"], Duration::from_secs(5)),
+        session.wait_for_live(&[b"slow", b"[2/3]"], Duration::from_secs(5)),
         "header counters missing:\n{}",
         dump(&session)
     );
@@ -1060,9 +1062,10 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
     let spec = write_spec(&dir, &body);
     let mut session = TuiSession::spawn(&spec, &dir.path().join("logs"), "*");
 
-    // 13-task tree is tall; t13 is last and still running its second command.
+    // 13-task tree is tall; t13 is last and still running its second
+    // command. 12 tasks x 3 commands plus t13's first command = 37/38.
     assert!(
-        session.wait_for_live(&[b"12/13", b"1/2", b"sleep 300"], Duration::from_secs(20)),
+        session.wait_for_live(&[b"[37/38]", b"1/2", b"sleep 300"], Duration::from_secs(20)),
         "no live frame:\n{}",
         dump(&session)
     );
@@ -1086,7 +1089,7 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
         let sleep_count = screen.matches("sleep 300").count();
         sleep_count == 1
             && non_empty.len() == 15
-            && screen.contains("12/13")
+            && screen.contains("[37/38]")
             && non_empty.iter().any(|line| line.contains("t13"))
             && !non_empty
                 .iter()

@@ -43,9 +43,10 @@ Locked decisions:
 - **Do not change** exit codes, signals, plain mode, log files, live toggles,
   or the fail block's white-output/ANSI-stripping rules in this refactor.
 - The header (`[finished/total] run_id · spec_path`) stays separate/shared via
-  `build_header`. Its `[n/t]` is a task-count progress indicator, not a
-  per-task command counter. Per-task counters remain `n/total` (no brackets,
-  shared width, right-aligned, flush before the timer).
+  `build_header`. Its `[n/t]` is the aggregate command progress (done/total
+  commands, conditions excluded), matching the progress bar; per-task counters
+  remain command-based `n/total` (no brackets, shared width, right-aligned,
+  flush before the timer).
 - Pending marker color is unified to DarkGray in the shared renderer. The old
   summary used DarkGray and the live used White; DarkGray is the chosen
   semantic and both modes now share it.
@@ -517,9 +518,9 @@ current screen, not full scrollback.
    serialize to the widest line; the graph width is independent. Do not
    silently truncate output. If fitting to the terminal is wanted later, it is
    a separate change.
-5. **Header brackets.** The header's `[finished/total]` is a task-count progress
-   indicator, not a per-task command counter. Left unchanged; per-task counters
-   are bracketless.
+5. **Header brackets.** The header's `[finished/total]` is the aggregate command
+   progress (done/total commands, conditions excluded), matching the progress
+   bar; per-task counters are bracketless. Left unchanged.
 6. **Pending marker color.** RESOLVED: unified to DarkGray in the shared
    renderer. The old live used White; DarkGray is the chosen semantic and both
    modes now share it.

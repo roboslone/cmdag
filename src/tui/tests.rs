@@ -14,7 +14,9 @@ use super::graph::TIMER_WIDTH;
 use super::model::{build_header, build_lines, build_lines_with_current, fit_line, structural_max};
 use super::render::parse_ansi;
 use super::terminal::resolve_inline_viewport;
-use crate::exec::{Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus};
+use crate::exec::{
+    command_progress, Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus,
+};
 use crate::select::select;
 use crate::spec::{parse_spec, validate};
 
@@ -716,17 +718,42 @@ fn running_marker_animates_across_frames() {
 #[test]
 fn header_shows_run_id_counters_and_spec_path() {
     let mut results = IndexMap::new();
-    results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+    results.insert(
+        "ok".to_string(),
+        task_full(
+            "ok",
+            TaskStatus::Succeeded,
+            &["c1", "c2"],
+            vec![command(0, "c1", &[]), command(0, "c2", &[])],
+        ),
+    );
     results.insert(
         "skip".to_string(),
-        task("skip", TaskStatus::Skipped, vec![]),
+        task_full("skip", TaskStatus::Skipped, &["c1"], vec![]),
     );
-    results.insert("run".to_string(), task("run", TaskStatus::Running, vec![]));
-    results.insert("bad".to_string(), task("bad", TaskStatus::Failed, vec![]));
+    results.insert(
+        "run".to_string(),
+        task_full(
+            "run",
+            TaskStatus::Running,
+            &["c1", "c2", "c3"],
+            vec![command(0, "c1", &[]), command(0, "c2", &[])],
+        ),
+    );
+    results.insert(
+        "bad".to_string(),
+        task_full(
+            "bad",
+            TaskStatus::Failed,
+            &["c1", "c2"],
+            vec![command(0, "c1", &[]), command(1, "c2", &[])],
+        ),
+    );
 
+    // Command-based: skipped contributes 0/1, running 2/3, failed 1/2.
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
     assert!(!header.contains('\x1b'), "{header:?}");
-    assert!(header.contains("[2/4] run-123"), "{header:?}");
+    assert!(header.contains("[5/8] run-123"), "{header:?}");
     assert!(!header.contains("run run-123"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
 }
@@ -734,7 +761,15 @@ fn header_shows_run_id_counters_and_spec_path() {
 #[test]
 fn header_omits_spec_path_when_it_does_not_fit() {
     let mut results = IndexMap::new();
-    results.insert("ok".to_string(), task("ok", TaskStatus::Succeeded, vec![]));
+    results.insert(
+        "ok".to_string(),
+        task_full(
+            "ok",
+            TaskStatus::Succeeded,
+            &["c1"],
+            vec![command(0, "c1", &[])],
+        ),
+    );
 
     let header = build_header(&results, "run-123", "/tmp/a-much-longer-spec-path.toml", 40);
     assert!(!header.contains('\x1b'), "{header:?}");
@@ -746,6 +781,55 @@ fn header_omits_spec_path_when_it_does_not_fit() {
     assert!(plain.contains("[1/1] run-123"), "{plain:?}");
     assert!(!plain.contains("run run-123"), "{plain:?}");
     assert!(plain.chars().count() <= 40, "{plain:?}");
+}
+
+#[test]
+fn command_progress_counts_commands_not_tasks() {
+    let mut results = IndexMap::new();
+    results.insert(
+        "ok".to_string(),
+        task_full(
+            "ok",
+            TaskStatus::Succeeded,
+            &["c1", "c2"],
+            vec![command(0, "c1", &[]), command(0, "c2", &[])],
+        ),
+    );
+    results.insert(
+        "running".to_string(),
+        task_full(
+            "running",
+            TaskStatus::Running,
+            &["c1", "c2", "c3"],
+            vec![command(0, "c1", &[]), command(0, "c2", &[])],
+        ),
+    );
+    results.insert(
+        "pending".to_string(),
+        task_full("pending", TaskStatus::Pending, &["c1"], vec![]),
+    );
+    results.insert(
+        "failed".to_string(),
+        task_full(
+            "failed",
+            TaskStatus::Failed,
+            &["c1", "c2"],
+            vec![command(0, "c1", &[]), command(1, "c2", &[])],
+        ),
+    );
+    results.insert(
+        "skipped".to_string(),
+        task_full("skipped", TaskStatus::Skipped, &["c1", "c2"], vec![]),
+    );
+    results.insert(
+        "zero".to_string(),
+        task_full("zero", TaskStatus::Succeeded, &[], vec![]),
+    );
+
+    // Total: 2 + 3 + 1 + 2 + 2 + 0 = 10. Done: 2 + 2 + 0 + 1 + 0 + 0 = 5.
+    // Pending/skipped tasks contribute commands to the total but no done
+    // commands; conditions are not part of all_commands.
+    assert_eq!(command_progress(&results), (5, 10));
 }
 
 #[test]

@@ -5,26 +5,22 @@ use indexmap::IndexMap;
 
 #[cfg(test)]
 use crate::exec::LiveCommand;
-use crate::exec::{TaskResult, TaskStatus};
+use crate::exec::{command_progress, TaskResult, TaskStatus};
 use crate::tui::graph;
 #[cfg(test)]
 use crate::tui::graph::{FailedOutputPolicy, GraphOptions, TreeCommands};
 
-/// Build the header text: run id, finished/total counter, and the spec path
-/// when it fits the terminal width. The terminal renders it in a grey span.
-/// Finished tasks are succeeded or skipped; running, failed, and pending tasks
-/// are not counted.
+/// Build the header text: run id, finished/total command counter, and the spec
+/// path when it fits the terminal width. The terminal renders it in a grey span.
+/// Done commands are commands that exited 0; pending/skipped tasks contribute
+/// no done commands, and conditions are excluded. The total is all commands.
 pub fn build_header(
     results: &IndexMap<String, TaskResult>,
     run_id: &str,
     spec_path: &str,
     width: usize,
 ) -> String {
-    let finished = results
-        .values()
-        .filter(|result| matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped))
-        .count();
-    let total = results.len();
+    let (finished, total) = command_progress(results);
     let mut header = format!("[{finished}/{total}] {run_id}");
     if graph::plain_width(&header) > width {
         header = fit_line(&header, width);

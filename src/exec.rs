@@ -65,6 +65,35 @@ impl TaskResult {
     }
 }
 
+/// Completed commands in a task, using the same semantics as the per-task
+/// counters: succeeded tasks count all commands; failed/running tasks count
+/// only commands that exited 0; pending/skipped tasks count 0.
+pub(crate) fn completed_command_count(result: &TaskResult) -> usize {
+    match result.status {
+        TaskStatus::Succeeded => result.commands.len(),
+        TaskStatus::Failed | TaskStatus::Running => result
+            .commands
+            .iter()
+            .filter(|command| command.code == 0)
+            .count(),
+        TaskStatus::Pending | TaskStatus::Skipped => 0,
+    }
+}
+
+/// Aggregate command progress across tasks: (done, total) where total counts
+/// every declared command (conditions excluded) and done counts commands that
+/// exited 0. A skipped task contributes its commands to the total but no done
+/// commands, because the work did not execute.
+pub(crate) fn command_progress(results: &IndexMap<String, TaskResult>) -> (usize, usize) {
+    let mut done = 0;
+    let mut total = 0;
+    for result in results.values() {
+        total += result.all_commands.len();
+        done += completed_command_count(result);
+    }
+    (done, total)
+}
+
 /// The command currently running for a task, with its live log tail.
 #[derive(Debug, Clone)]
 pub struct LiveCommand {

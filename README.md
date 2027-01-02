@@ -147,8 +147,11 @@ off by default and enabled with `--progress true` or `[options] progress = true`
 It sits under the header as `―` dashes: a fixed per-position gradient (first dash
 blue, last position green) over the filled prefix, DarkGray for the unfilled part,
 and solid red when any task has failed. Its width follows the timer column, not
-the header. The summary includes the bar only when it was enabled (or toggled on)
-at exit; that bar is full width under the summary header and red on failure. TUI task titles
+the header. The header and the bar share one aggregate: `[done/total]` commands
+(conditions excluded), so they advance per command, not per task. The summary
+includes the bar only when it was enabled (or toggled on) at exit; that bar uses
+the same command counts and is full when every command completed (partial on
+interrupt), and red on failure. TUI task titles
 include a completed-command counter for running and failed tasks (`n/total`,
 counting only successfully completed commands; the running command and any
 failed command are not counted, and conditions are not counted). Pending,

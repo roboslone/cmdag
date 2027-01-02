@@ -582,14 +582,7 @@ pub fn run_tui(
         let width = usize::from(cols);
         let header = build_header(&results, &run_id, spec_path, width);
         let progress_counts = if show_progress {
-            let total = results.len();
-            let done = results
-                .values()
-                .filter(|result| {
-                    matches!(result.status, TaskStatus::Succeeded | TaskStatus::Skipped)
-                })
-                .count();
-            Some((done, total))
+            Some(exec::command_progress(&results))
         } else {
             None
         };

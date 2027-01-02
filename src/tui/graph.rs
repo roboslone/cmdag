@@ -15,7 +15,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Widget;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::exec::{format_duration, CommandResult, LiveCommand, TaskResult, TaskStatus};
+use crate::exec::{
+    completed_command_count, format_duration, CommandResult, LiveCommand, TaskResult, TaskStatus,
+};
 use crate::tui::render::parse_ansi;
 
 pub(crate) const TIMER_WIDTH: usize = 16;
@@ -192,20 +194,6 @@ fn command_label(raw: &str) -> String {
     } else {
         head
     }
-}
-
-fn completed_command_count(result: &TaskResult) -> usize {
-    let total = result.all_commands.len();
-    let completed = match result.status {
-        TaskStatus::Pending | TaskStatus::Skipped => 0,
-        TaskStatus::Succeeded => result.commands.len(),
-        TaskStatus::Failed | TaskStatus::Running => result
-            .commands
-            .iter()
-            .filter(|command| command.code == 0)
-            .count(),
-    };
-    completed.min(total)
 }
 
 fn task_counter(result: &TaskResult, completed: usize) -> Option<String> {
