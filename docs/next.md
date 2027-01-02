@@ -2,11 +2,13 @@
 
 All items from the original note are implemented and committed in `2551da1`:
 
-- Live bar width is the timer column (graph width), not the full/header width;
-  `progress_bar_aligns_with_timer_column` is the regression test.
+- Live bar width is the wider of the header and graph/layout width, so it
+  spans a wider graph; `progress_bar_aligns_with_timer_column` covers the
+  narrower-header case indirectly, and the summary test covers a narrow header
+  with a wide graph.
 - `p`/`P` toggle the same visibility (like `t`/`T`, `o`/`O`). The summary
   includes the bar only when it was enabled/toggled on at exit.
-- The summary bar is retained: full width under the summary header, gradient
+- The summary bar is retained: full width of the wider header/graph, gradient
   when nothing failed and red when any task failed.
 - The bar turns red when any task fails, keeping the fill percentage.
 - `render_text_ansi` now emits RGB/Indexed SGR codes so the summary gradient

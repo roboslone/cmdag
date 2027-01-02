@@ -15,12 +15,14 @@ Last release: `v0.2.1`.
   unfilled cells are `Color::DarkGray`. Fill must not shift the gradient.
 - When any task fails, the filled prefix is solid red and the fill percentage
   is unchanged; otherwise the gradient is used.
-- The live bar ends at the timer column / graph content width. It must not use
-  the full header width or the shortened header display width. The header
-  display width and the graph/timer width can differ (header display 45, full
-  header 123, graph/timer 33); the live bar width is the graph/timer width.
-- The summary bar is a separate case: filled, full width under the summary
-  header, gradient when nothing failed and red when any task failed. The
+- The bar width is the wider of the header and graph/content width
+  (`layout.width`), so it spans the graph when the header is narrower and does
+  not end early when the graph is wider. The header display/full width and the
+  graph/timer width can differ (header display 45, full header 123, graph/timer
+  33); the bar uses the maximum, not a shortened header width.
+- The summary bar is a separate case: filled, full width of the wider
+  header/graph (`layout.width`), so it spans the graph when the header is
+  narrower; gradient when nothing failed and red when any task failed. The
   summary includes the bar only when it was enabled (or toggled on) at exit.
 - `p` and `P` toggle the same visibility (like `t`/`T` and `o`/`O`); the toggle
   also controls whether the summary prints the bar.
@@ -31,10 +33,11 @@ Last release: `v0.2.1`.
   `timer_width` (longest rendered task/command/live timer, min 1) and a
   right-aligned timer column: the column occupies the last `timer_width`
   cells, so the longest timer ends at the layout width and shorter timers
-  share its start column. The live bar width is `layout.width`; the summary
-  bar uses the header width (equal when the header is the widest content).
-  Outputs are excluded from the width so a long output line cannot widen the
-  timer column. `run_tui` passes `layout.width` to `draw_frame`.
+  share its start column. Both bars use `layout.width`, the wider of the
+  header and graph/content widths; the summary bar no longer uses only the
+  header width. Outputs are excluded from the width so a long output line
+  cannot widen the timer column. `run_tui` passes `layout.width` to
+  `draw_frame`.
 - `src/tui/terminal.rs::progress_line_with_status(done, total, width, failed)`
   builds the bar: filled cells use `Color::Rgb(255, 0, 0)` when `failed`,
   otherwise the fixed gradient; unfilled cells are `Color::DarkGray`. The fill
@@ -84,10 +87,10 @@ Last release: `v0.2.1`.
 
 ## Notes
 
-- The summary bar is the summary header width; the live bar is the layout/
-  timer width. When content is wider than the header, the layout can be wider
-  than the header/bar (existing behavior); the new timer column is sized to
-  the longest timer and right-aligned to the layout width.
+- The summary bar and the live bar both use `layout.width`, the wider of the
+  header and graph/content width; the graph never extends past the bar. When
+  content is wider than the header, the layout/bar widen with it. The timer
+  column is sized to the longest timer and right-aligned to the layout width.
 - The live bar width is the layout width (timer column end), sized to the
   longest timer; adding a task with a longer timer widens it, while long
   output lines do not.

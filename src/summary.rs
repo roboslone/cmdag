@@ -41,10 +41,11 @@ pub fn print_summary(
     // Keep the filled progress bar under the header in the summary when the
     // live bar was enabled, so the graph/text stays at the same row instead of
     // jumping up when the bar is omitted. The summary bar is full and uses the
-    // summary header width; it turns red if any task failed.
+    // graph/header width (the wider of the two), so it spans the graph even
+    // when the header is narrow; it turns red if any task failed.
     let mut lines: Vec<Line<'static>> = frame.lines.to_vec();
     if show_progress {
-        let width = header.chars().count().max(1);
+        let width = layout.width.max(1);
         let failed = results
             .values()
             .any(|result| result.status == TaskStatus::Failed);
@@ -396,6 +397,49 @@ mod tests {
         assert!(
             stripped.get(2).is_some_and(|line| line.contains("many")),
             "graph should follow the bar: {stripped:#?}"
+        );
+    }
+
+    #[test]
+    fn summary_bar_spans_graph_when_header_is_narrower() {
+        let mut results = IndexMap::new();
+        results.insert(
+            "a-very-long-task-name".to_string(),
+            task(
+                "a-very-long-task-name",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo ok", &[])],
+            ),
+        );
+        let order = vec!["a-very-long-task-name".to_string()];
+        let header = "1/1 · run";
+        let layout = graph::graph_layout(&order, &results, header, false, &[], None);
+        assert!(
+            layout.width > header.chars().count(),
+            "test fixture should have a wider graph than header: {layout:?}"
+        );
+
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, header, true, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        let bar = stripped.get(1).expect("bar line");
+        assert!(
+            bar.chars().all(|c| c == '―') && !bar.is_empty(),
+            "summary bar should be filled: {bar:?}"
+        );
+        assert_eq!(
+            bar.chars().count(),
+            layout.width,
+            "summary bar should span the wider graph/header width"
+        );
+        assert_eq!(
+            bar.chars().count(),
+            stripped
+                .get(2)
+                .map(|line| line.chars().count())
+                .unwrap_or(0),
+            "summary bar should match the graph width"
         );
     }
 
