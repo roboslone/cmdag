@@ -60,6 +60,9 @@ impl LiveCommand {
 /// path when it fits the terminal width. The terminal renders it in a grey span.
 /// Done commands are commands that exited 0; pending/skipped tasks contribute
 /// no done commands, and conditions are excluded. The total is all commands.
+///
+/// The counter is right-aligned to the total's digit width, so the `·`
+/// separators stay in place as the numerator grows (e.g. ` 1/12` -> `12/12`).
 pub fn build_header(
     results: &IndexMap<String, TaskResult>,
     run_id: &str,
@@ -67,7 +70,11 @@ pub fn build_header(
     width: usize,
 ) -> String {
     let (finished, total) = command_progress(results);
-    let mut header = format!("[{finished}/{total}] {run_id}");
+    let counter_width = total.max(1).to_string().chars().count().max(1);
+    let finished_text = finished.to_string();
+    let padding = " ".repeat(counter_width.saturating_sub(finished_text.len()));
+    let counter = format!("{padding}{finished_text}/{total}");
+    let mut header = format!("{counter} · {run_id}");
     if graph::plain_width(&header) > width {
         header = fit_line(&header, width);
     } else {

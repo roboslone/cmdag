@@ -35,7 +35,7 @@ Wait until the task is running its second command (`1/2` and the live
 BEFORE:
 
 ```text
-[0/1] ...
+0/1 · ...
 ⢿ t13                  1/2 0.5s
     ✔ echo bottom-done     0.0s
     ⢿ sleep 5              0.5s
@@ -44,7 +44,7 @@ BEFORE:
 AFTER (buggy):
 
 ```text
-[0/1] ...
+0/1 · ...
 ⣟ t13                  1/2 1.9s
     ⣟ sleep 5              1.9s
     ⢿ sleep 5              0.5s
@@ -53,7 +53,7 @@ AFTER (buggy):
 The new non-tree graph is 3 rows; the old 4th row is outside it and remains.
 The old completed-command row is overwritten by the new live row; the old
 live row is not. The 13-task large spec (12 quick 3-command tasks plus t13
-with `echo bottom-done`, `sleep 5`) also reproduces: header `[12/13]`, new
+with `echo bottom-done`, `sleep 5`) also reproduces: header `12/13`, new
 graph 15 rows, old duplicate at row 16 after `t9` (not adjacent to `t13`).
 Use the minimal spec for the regression test; use the 13-task spec for the
 large-shrink matrix case.

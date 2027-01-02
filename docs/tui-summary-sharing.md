@@ -128,7 +128,7 @@ Compact summary for a failed task (the failed task is in the graph, then the
 fail block repeats the full task line):
 
 ```
-[3/5] run-... spec.toml
+3/5 · run-... · spec.toml
 ✔ ok    2/2   1.0s
 ✗ bad   1/2   1.0s
 – skip          0.0s
@@ -348,7 +348,7 @@ Compact summary (failed task in the graph, then the fail block repeats the full
 task line and details):
 
 ```
-[3/5] run-... spec.toml
+3/5 · run-... · spec.toml
 ✔ ok    2/2   1.0s
 ✗ bad   1/2   1.0s
 – skip          0.0s

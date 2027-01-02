@@ -757,7 +757,7 @@ fn header_shows_run_id_counters_and_spec_path() {
     // Command-based: skipped contributes 1/1, running 2/3, failed 1/2.
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
     assert!(!header.contains('\x1b'), "{header:?}");
-    assert!(header.contains("[6/8] run-123"), "{header:?}");
+    assert!(header.contains("6/8 · run-123"), "{header:?}");
     assert!(!header.contains("run run-123"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
 }
@@ -782,9 +782,47 @@ fn header_omits_spec_path_when_it_does_not_fit() {
         !plain.contains("/tmp/a-much-longer-spec-path.toml"),
         "{plain:?}"
     );
-    assert!(plain.contains("[1/1] run-123"), "{plain:?}");
+    assert!(plain.contains("1/1 · run-123"), "{plain:?}");
     assert!(!plain.contains("run run-123"), "{plain:?}");
     assert!(plain.chars().count() <= 40, "{plain:?}");
+}
+
+#[test]
+fn header_counter_reserves_width_for_total() {
+    fn results_with(finished: usize) -> IndexMap<String, TaskResult> {
+        let mut results = IndexMap::new();
+        for i in 0..12 {
+            let name = format!("t{i}");
+            let done = i < finished;
+            let commands = if done {
+                vec![command(0, "c0", &[])]
+            } else {
+                vec![]
+            };
+            results.insert(
+                name.clone(),
+                task_full(
+                    &name,
+                    if done {
+                        TaskStatus::Succeeded
+                    } else {
+                        TaskStatus::Pending
+                    },
+                    &["c0"],
+                    commands,
+                ),
+            );
+        }
+        results
+    }
+
+    let one = build_header(&results_with(1), "run-123", "/tmp/spec.toml", 200);
+    let all = build_header(&results_with(12), "run-123", "/tmp/spec.toml", 200);
+    assert_eq!(one, " 1/12 · run-123 · /tmp/spec.toml");
+    assert_eq!(all, "12/12 · run-123 · /tmp/spec.toml");
+    assert_eq!(one.chars().count(), all.chars().count());
+    assert_eq!(one.find('·'), all.find('·'));
+    assert!(!one.contains('[') && !one.contains(']'));
 }
 
 #[test]

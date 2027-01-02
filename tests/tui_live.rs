@@ -470,7 +470,7 @@ fn tui_live_header_shows_counters() {
     // fast has one command and slow has two: after fast and slow's first
     // command the command-based header is 2/3 (task-based would show 1/2).
     assert!(
-        session.wait_for_live(&[b"slow", b"[2/3]"], Duration::from_secs(5)),
+        session.wait_for_live(&[b"slow", b"2/3"], Duration::from_secs(5)),
         "header counters missing:\n{}",
         dump(&session)
     );
@@ -653,7 +653,7 @@ fn tui_ctrl_c_interrupts_run_and_prints_summary() {
         "default TUI path switched screens:\n{output}"
     );
     assert!(
-        output.contains("[0/1]"),
+        output.contains("0/1"),
         "summary header counter missing after TUI exit:\n{output}"
     );
     assert!(
@@ -700,7 +700,7 @@ fn tui_alternate_screen_opt_in_still_switches_screens() {
     );
     let tail = output.rsplit("\x1b[?1049l").next().unwrap_or(&output);
     assert!(
-        tail.contains("[1/1]") && tail.contains(&spec.display().to_string()),
+        tail.contains("1/1") && tail.contains(&spec.display().to_string()),
         "summary missing after leaving the alternate screen:\n{tail}"
     );
 }
@@ -1065,7 +1065,7 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
     // 13-task tree is tall; t13 is last and still running its second
     // command. 12 tasks x 3 commands plus t13's first command = 37/38.
     assert!(
-        session.wait_for_live(&[b"[37/38]", b"1/2", b"sleep 300"], Duration::from_secs(20)),
+        session.wait_for_live(&[b"37/38", b"1/2", b"sleep 300"], Duration::from_secs(20)),
         "no live frame:\n{}",
         dump(&session)
     );
@@ -1089,7 +1089,7 @@ fn tui_toggle_large_tree_shrink_clears_stale_rows() {
         let sleep_count = screen.matches("sleep 300").count();
         sleep_count == 1
             && non_empty.len() == 15
-            && screen.contains("[37/38]")
+            && screen.contains("37/38")
             && non_empty.iter().any(|line| line.contains("t13"))
             && !non_empty
                 .iter()
@@ -1207,7 +1207,7 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
 
     let mut session = TuiSession::spawn_progress(&spec, &log_dir, "*", true);
     assert!(
-        session.wait_for_live(&[b"done", b"[1/2]"], Duration::from_secs(10)),
+        session.wait_for_live(&[b"done", b"1/2"], Duration::from_secs(10)),
         "no live frame:\n{}",
         dump(&session)
     );
@@ -1215,7 +1215,7 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
     let lines: Vec<&str> = screen.lines().collect();
     let header_idx = lines
         .iter()
-        .position(|line| line.trim_start().starts_with('['))
+        .position(|line| !line.trim().is_empty())
         .expect("header line");
     let bar = lines[header_idx + 1].trim_end();
     let bar_width = bar.chars().filter(|c| *c == '―').count();
@@ -1282,7 +1282,7 @@ fn progress_bar_toggle_p_p_controls_live_and_summary() {
         })
     };
     let live_frame = |session: &mut TuiSession| {
-        session.wait_for_live(&[b"done", b"[1/2]"], Duration::from_secs(10))
+        session.wait_for_live(&[b"done", b"1/2"], Duration::from_secs(10))
     };
 
     // p: live bar appears, and the summary includes it at exit.
@@ -1428,7 +1428,7 @@ fn progress_bar_aligns_with_timer_column() {
     let lines: Vec<&str> = screen.lines().collect();
     let header_idx = lines
         .iter()
-        .position(|line| line.trim_start().starts_with('['))
+        .position(|line| !line.trim().is_empty())
         .expect("header line");
     let bar = lines
         .iter()
@@ -1472,7 +1472,7 @@ fn summary_keeps_filled_progress_bar_under_header() {
     let lines: Vec<&str> = screen.lines().collect();
     let header_idx = lines
         .iter()
-        .position(|line| line.trim_start().starts_with('['))
+        .position(|line| !line.trim().is_empty())
         .expect("summary header line");
     let bar = lines
         .get(header_idx + 1)

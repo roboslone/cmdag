@@ -34,7 +34,7 @@ output streaming can be tricky, i suggest we only stream new output lines from t
 timers and counters aren't pushed all the way to the right (where the headers stops):
 
 ```
-[5/5] 01a2d54b-3163-7392-a84a-f172a4d53a61 · ~/.config/dotfiles/provision/tasks/update.toml
+5/5 · 01a2d54b-3163-7392-a84a-f172a4d53a61 · ~/.config/dotfiles/provision/tasks/update.toml
 ―――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――――
 – apt                                                                       0.0s
 ✔ brew                                                                  4/4 8.1s
