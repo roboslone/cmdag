@@ -750,10 +750,10 @@ fn header_shows_run_id_counters_and_spec_path() {
         ),
     );
 
-    // Command-based: skipped contributes 0/1, running 2/3, failed 1/2.
+    // Command-based: skipped contributes 1/1, running 2/3, failed 1/2.
     let header = build_header(&results, "run-123", "/tmp/spec.toml", 200);
     assert!(!header.contains('\x1b'), "{header:?}");
-    assert!(header.contains("[5/8] run-123"), "{header:?}");
+    assert!(header.contains("[6/8] run-123"), "{header:?}");
     assert!(!header.contains("run run-123"), "{header:?}");
     assert!(header.contains("/tmp/spec.toml"), "{header:?}");
 }
@@ -826,10 +826,39 @@ fn command_progress_counts_commands_not_tasks() {
         task_full("zero", TaskStatus::Succeeded, &[], vec![]),
     );
 
-    // Total: 2 + 3 + 1 + 2 + 2 + 0 = 10. Done: 2 + 2 + 0 + 1 + 0 + 0 = 5.
-    // Pending/skipped tasks contribute commands to the total but no done
-    // commands; conditions are not part of all_commands.
-    assert_eq!(command_progress(&results), (5, 10));
+    // Total: 2 + 3 + 1 + 2 + 2 + 0 = 10. Done: 2 + 2 + 0 + 1 + 2 + 0 = 7.
+    // Skipped commands count as accounted for; pending commands do not.
+    // Conditions are not part of all_commands.
+    assert_eq!(command_progress(&results), (7, 10));
+}
+
+#[test]
+fn command_progress_counts_skipped_commands_as_accounted() {
+    let mut results = IndexMap::new();
+    let done_commands: Vec<_> = (0..7)
+        .map(|i| command(0, &format!("done-{i}"), &[]))
+        .collect();
+    results.insert(
+        "done".to_string(),
+        task_full(
+            "done",
+            TaskStatus::Succeeded,
+            &[
+                "done-0", "done-1", "done-2", "done-3", "done-4", "done-5", "done-6",
+            ],
+            done_commands,
+        ),
+    );
+    let skipped_commands: Vec<String> = (0..5).map(|i| format!("skipped-{i}")).collect();
+    let skipped_refs: Vec<&str> = skipped_commands.iter().map(String::as_str).collect();
+    results.insert(
+        "skipped".to_string(),
+        task_full("skipped", TaskStatus::Skipped, &skipped_refs, vec![]),
+    );
+
+    // 7 executed + 5 skipped = 12/12; the run finished even though the
+    // skipped task's commands never ran.
+    assert_eq!(command_progress(&results), (12, 12));
 }
 
 #[test]

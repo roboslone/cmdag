@@ -67,7 +67,8 @@ impl TaskResult {
 
 /// Completed commands in a task, using the same semantics as the per-task
 /// counters: succeeded tasks count all commands; failed/running tasks count
-/// only commands that exited 0; pending/skipped tasks count 0.
+/// only commands that exited 0; pending tasks count 0; skipped tasks count all
+/// their declared commands as accounted for (they did not execute).
 pub(crate) fn completed_command_count(result: &TaskResult) -> usize {
     match result.status {
         TaskStatus::Succeeded => result.commands.len(),
@@ -76,14 +77,16 @@ pub(crate) fn completed_command_count(result: &TaskResult) -> usize {
             .iter()
             .filter(|command| command.code == 0)
             .count(),
-        TaskStatus::Pending | TaskStatus::Skipped => 0,
+        TaskStatus::Skipped => result.all_commands.len(),
+        TaskStatus::Pending => 0,
     }
 }
 
 /// Aggregate command progress across tasks: (done, total) where total counts
 /// every declared command (conditions excluded) and done counts commands that
-/// exited 0. A skipped task contributes its commands to the total but no done
-/// commands, because the work did not execute.
+/// exited 0. A skipped task contributes all its commands to both done and
+/// total, because the run has account for them; pending tasks contribute no
+/// done commands. Skipped commands did not execute, but they are not pending.
 pub(crate) fn command_progress(results: &IndexMap<String, TaskResult>) -> (usize, usize) {
     let mut done = 0;
     let mut total = 0;
