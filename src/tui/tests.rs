@@ -11,12 +11,12 @@ use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
 use super::graph::graph_layout_fixed;
-use super::model::{build_header, build_lines, build_lines_with_current, fit_line, structural_max};
+use super::model::{
+    build_header, build_lines, build_lines_with_current, fit_line, structural_max, LiveCommand,
+};
 use super::render::parse_ansi;
 use super::terminal::resolve_inline_viewport;
-use crate::exec::{
-    command_progress, Engine, ExecutionOptions, LiveCommand, TaskResult, TaskStatus,
-};
+use crate::exec::{command_progress, Engine, ExecutionOptions, TaskResult, TaskStatus};
 use crate::select::select;
 use crate::spec::{parse_spec, validate};
 
@@ -52,6 +52,8 @@ fn task(name: &str, status: TaskStatus, commands: Vec<crate::exec::CommandResult
         conditions: Vec::new(),
         all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
         commands,
+        skip_reason: None,
+        skip_dependency: None,
     }
 }
 
@@ -69,6 +71,8 @@ fn task_full(
         conditions: Vec::new(),
         all_commands: all_commands.iter().map(|raw| (*raw).to_string()).collect(),
         commands,
+        skip_reason: None,
+        skip_dependency: None,
     }
 }
 
@@ -176,7 +180,8 @@ false
             default_dir: None,
         },
     );
-    assert_eq!(engine.run(), 1, "command should fail after printing");
+    let (tx, _rx) = std::sync::mpsc::channel::<crate::event::Event>();
+    assert_eq!(engine.run(tx), 1, "command should fail after printing");
 
     let results = engine.snapshot();
     let result = results.get("zinit").expect("zinit task");
@@ -348,10 +353,7 @@ fn tree_shows_pending_commands_and_completed_counter() {
         ),
     );
     let mut current = IndexMap::new();
-    current.insert(
-        "run".to_string(),
-        crate::exec::LiveCommand::test_new("run", "echo two"),
-    );
+    current.insert("run".to_string(), LiveCommand::test_new("run", "echo two"));
 
     let lines =
         build_lines_with_current(&["run".to_string()], &results, &current, true, false, 0, 80);
@@ -400,10 +402,7 @@ fn live_timer_column_uses_summary_width() {
     let mut results = IndexMap::new();
     results.insert("run".to_string(), task("run", TaskStatus::Running, vec![]));
     let mut current = IndexMap::new();
-    current.insert(
-        "run".to_string(),
-        crate::exec::LiveCommand::test_new("run", "echo hi"),
-    );
+    current.insert("run".to_string(), LiveCommand::test_new("run", "echo hi"));
     let order = vec!["run".to_string()];
 
     // A 40-column summary width: the timer column is right-aligned to the
@@ -1177,7 +1176,7 @@ fn spike_ratatui_matches_current_frame_text() {
     let mut current = IndexMap::new();
     current.insert(
         "work".to_string(),
-        crate::exec::LiveCommand::test_new("sleep 5", "sleep 5"),
+        LiveCommand::test_new("sleep 5", "sleep 5"),
     );
     let order = vec!["done".to_string(), "work".to_string()];
 

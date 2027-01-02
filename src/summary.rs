@@ -86,6 +86,8 @@ mod tests {
             conditions: Vec::new(),
             all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
+            skip_reason: None,
+            skip_dependency: None,
         }
     }
 
@@ -105,6 +107,8 @@ mod tests {
             conditions: Vec::new(),
             all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
+            skip_reason: None,
+            skip_dependency: None,
         }
     }
 
@@ -382,8 +386,12 @@ mod tests {
             "partial bar should use the RGB gradient: {bar_raw:?}"
         );
         assert!(
+            bar_raw.contains("\u{1b}[38;2;255;0;0"),
+            "failed bar should be red: {bar_raw:?}"
+        );
+        assert!(
             bar_raw.contains("\u{1b}[90m"),
-            "partial bar should have a dark-gray remainder: {bar_raw:?}"
+            "failed bar should have a dark-gray remainder: {bar_raw:?}"
         );
         assert!(
             stripped.get(2).is_some_and(|line| line.contains("many")),
@@ -415,8 +423,12 @@ mod tests {
         );
         let bar_raw = text.lines().nth(1).expect("bar line");
         assert!(
+            bar_raw.contains("\u{1b}[38;2;255;0;0"),
+            "failed bar should be red: {bar_raw:?}"
+        );
+        assert!(
             bar_raw.contains("\u{1b}[90m"),
-            "failed partial bar should have a dark-gray remainder: {bar_raw:?}"
+            "failed bar should have a dark-gray remainder: {bar_raw:?}"
         );
     }
 

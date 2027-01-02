@@ -37,7 +37,7 @@ impl Harness {
             .arg("--spec")
             .arg("tasks.toml")
             .arg("--ui")
-            .arg("plain")
+            .arg("json")
             .arg("--log-dir")
             .arg(self.logs());
         for (key, value) in envs {
@@ -54,7 +54,7 @@ impl Harness {
             .arg("--spec")
             .arg("tasks.toml")
             .arg("--ui")
-            .arg("plain")
+            .arg("json")
             .args(args);
         cmd.output().expect("run cmdag")
     }
@@ -78,6 +78,34 @@ impl Harness {
     fn stderr(&self, output: &std::process::Output) -> String {
         String::from_utf8_lossy(&output.stderr).to_string()
     }
+}
+
+fn events(output: &std::process::Output) -> Vec<serde_json::Value> {
+    String::from_utf8(output.stdout.clone())
+        .expect("stdout utf8")
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|err| panic!("invalid JSON line {line:?}: {err}"))
+        })
+        .collect()
+}
+
+fn events_of<'a>(
+    events: &'a [serde_json::Value],
+    kind: &'a str,
+) -> impl Iterator<Item = &'a serde_json::Value> + use<'a> {
+    events.iter().filter(move |event| event["type"] == kind)
+}
+
+fn one_event<'a>(events: &'a [serde_json::Value], kind: &'a str) -> &'a serde_json::Value {
+    events_of(events, kind)
+        .next()
+        .unwrap_or_else(|| panic!("missing event {kind}"))
+}
+
+fn task_event<'a>(events: &'a [serde_json::Value], task: &str) -> Option<&'a serde_json::Value> {
+    events_of(events, "task_completed").find(|event| event["task"] == task)
 }
 
 fn find_log(root: &Path, kind: &str, index: usize) -> PathBuf {
@@ -167,7 +195,7 @@ fn spawn_slow(harness: &Harness) -> std::process::Child {
         .arg("--spec")
         .arg("tasks.toml")
         .arg("--ui")
-        .arg("plain")
+        .arg("json")
         .arg("--log-dir")
         .arg(harness.logs())
         .arg("slow")
@@ -191,19 +219,22 @@ cmd = "echo hello"
     assert!(!harness.stderr(&output).contains("error"));
 
     let stdout = harness.stdout(&output);
+    let events = events(&output);
     assert!(
-        stdout.contains("task \"hello\": started"),
+        events_of(&events, "task_started").any(|event| event["task"] == "hello"),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("command #1: finished in"),
-        "stdout: {stdout}"
-    );
-    assert!(stdout.contains("code: 0"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("completed successfully"),
-        "stdout: {stdout}"
-    );
+    let command = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "hello")
+        .expect("command_completed");
+    assert_eq!(command["code"], 0);
+    assert!(command["tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str().unwrap().contains("hello")));
+    let finished = one_event(&events, "run_finished");
+    assert_eq!(finished["exit_code"], 0);
 
     let log = find_log(&harness.logs(), "commands", 1);
     let content = read(&log);
@@ -249,20 +280,22 @@ cmd = "touch other-ran"
     assert_eq!(output.status.code(), Some(0));
 
     let stdout = harness.stdout(&output);
+    let events = events(&output);
+    let cond = task_event(&events, "cond").expect("cond completed");
+    assert_eq!(cond["status"], "skipped");
+    assert_eq!(cond["skip_reason"], "condition");
+    let child = task_event(&events, "child").expect("child completed");
+    assert_eq!(child["status"], "skipped");
+    assert_eq!(child["skip_reason"], "dependency");
+    assert_eq!(child["skip_dependency"], "cond");
+    let other = task_event(&events, "other").expect("other completed");
+    assert_eq!(other["status"], "succeeded");
     assert!(
-        stdout.contains("condition #1: finished"),
+        !stdout.contains("condition #1: finished"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("task \"cond\": skipped in"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("task \"child\": skipped in"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("task \"other\": completed successfully"),
+        !stdout.contains("task \"cond\": skipped in"),
         "stdout: {stdout}"
     );
 
@@ -287,11 +320,20 @@ cmd = "echo fine"
     assert_eq!(output.status.code(), Some(1));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("command #1: failed in"), "stdout: {stdout}");
-    assert!(stdout.contains("code: 3"), "stdout: {stdout}");
-    assert!(stdout.contains("boom"), "stdout: {stdout}");
+    let events = events(&output);
+    let bad = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "bad")
+        .expect("bad command_completed");
+    assert_eq!(bad["code"], 3);
+    assert!(bad["tail"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str().unwrap().contains("boom")));
+    let good = task_event(&events, "good").expect("good completed");
+    assert_eq!(good["status"], "succeeded");
     assert!(
-        stdout.contains("task \"good\": completed successfully"),
+        !stdout.contains("command #1: failed in"),
         "stdout: {stdout}"
     );
 }
@@ -311,9 +353,10 @@ cmd = "touch cmd1"
     assert!(harness.dir.path().join("cond1").exists());
     assert!(!harness.dir.path().join("cond3").exists());
     assert!(!harness.dir.path().join("cmd1").exists());
-    assert!(harness
-        .stdout(&output)
-        .contains("task \"gated\": skipped in"));
+    let events = events(&output);
+    let gated = task_event(&events, "gated").expect("gated completed");
+    assert_eq!(gated["status"], "skipped");
+    assert_eq!(gated["skip_reason"], "condition");
 }
 
 #[test]
@@ -536,12 +579,25 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&log), 20, "log: {}", read(&log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
-    assert!(stdout.contains("    20"), "stdout: {stdout}");
+    let events = events(&output);
+    let outputs: Vec<&serde_json::Value> = events_of(&events, "output")
+        .filter(|event| event["task"] == "talk")
+        .collect();
+    assert_eq!(outputs.len(), 20, "JSON should stream every line: {stdout}");
     assert!(
-        !stdout.contains("    1\n"),
-        "should not include early lines: {stdout}"
+        outputs.iter().any(|event| event["line"] == "1")
+            && outputs.iter().any(|event| event["line"] == "20")
     );
+    let command = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "talk")
+        .expect("command_completed");
+    assert_eq!(command["truncated"], true);
+    assert_eq!(
+        command["tail"],
+        serde_json::json!(["18", "19", "20"]),
+        "tail-lines should still trim the retained tail: {stdout}"
+    );
+    assert!(!stdout.contains("command #1: failed"), "stdout: {stdout}");
 }
 
 #[test]
@@ -570,7 +626,13 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&log), 20, "log: {}", read(&log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
+    let events = events(&output);
+    let command = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "talk")
+        .expect("command_completed");
+    assert_eq!(command["truncated"], true);
+    assert_eq!(command["tail"], serde_json::json!(["19", "20"]));
+    assert!(!stdout.contains("command #1: failed"), "stdout: {stdout}");
 }
 
 #[test]
@@ -587,15 +649,25 @@ cmd = "touch should-not-run"
     assert_eq!(output.status.code(), Some(0));
 
     let stdout = harness.stdout(&output);
-    assert!(
-        stdout.contains("condition #1: finished"),
-        "stdout: {stdout}"
+    let events = events(&output);
+    let condition = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "gated" && event["kind"] == "condition")
+        .expect("condition_completed");
+    assert_eq!(condition["code"], 1);
+    assert_eq!(condition["truncated"], true);
+    assert_eq!(condition["tail"], serde_json::json!(["line2", "line3"]));
+    let outputs: Vec<&serde_json::Value> = events_of(&events, "output")
+        .filter(|event| event["task"] == "gated" && event["kind"] == "condition")
+        .collect();
+    assert_eq!(
+        outputs.len(),
+        3,
+        "JSON streams every condition line: {stdout}"
     );
-    assert!(stdout.contains("output (truncated):"), "stdout: {stdout}");
-    assert!(
-        stdout.contains("task \"gated\": skipped in"),
-        "stdout: {stdout}"
-    );
+    let gated = task_event(&events, "gated").expect("gated completed");
+    assert_eq!(gated["status"], "skipped");
+    assert_eq!(gated["skip_reason"], "condition");
+    assert!(!stdout.contains("output (truncated):"), "stdout: {stdout}");
     assert!(!harness.dir.path().join("should-not-run").exists());
 }
 
@@ -642,13 +714,17 @@ cmd = "seq 1 20; exit 1"
     assert_eq!(out_line_count(&cli_log), 20, "cli log: {}", read(&cli_log));
 
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("command #1: failed"), "stdout: {stdout}");
-    assert!(stdout.contains("    20"), "stdout: {stdout}");
-    assert!(stdout.contains("    19"), "stdout: {stdout}");
-    assert!(
-        !stdout.contains("    18\n"),
-        "expected only last two lines: {stdout}"
-    );
+    let events = events(&output);
+    let outputs: Vec<&serde_json::Value> = events_of(&events, "output")
+        .filter(|event| event["task"] == "talk")
+        .collect();
+    assert_eq!(outputs.len(), 20, "JSON streams every line: {stdout}");
+    let command = events_of(&events, "command_completed")
+        .find(|event| event["task"] == "talk")
+        .expect("command_completed");
+    assert_eq!(command["truncated"], true);
+    assert_eq!(command["tail"], serde_json::json!(["19", "20"]));
+    assert!(!stdout.contains("command #1: failed"), "stdout: {stdout}");
 }
 
 #[test]
@@ -746,8 +822,18 @@ cmd = "touch started; sleep 30"
     let output = child.wait_with_output().expect("wait for cmdag");
     assert_eq!(output.status.code(), Some(1));
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let events = events(&output);
+    let finished = one_event(&events, "run_finished");
+    assert_eq!(finished["exit_code"], 1);
+    assert_eq!(finished["interrupted"], true);
+    assert_eq!(
+        events_of(&events, "task_completed")
+            .find(|event| event["task"] == "slow")
+            .unwrap()["status"],
+        "failed"
+    );
     assert!(
-        stdout.contains("task \"slow\": interrupted"),
+        !stdout.contains("task \"slow\": interrupted"),
         "stdout: {stdout}"
     );
 }
@@ -779,7 +865,7 @@ cmd = "sh -c 'trap \"\" INT; touch started; while true; do sleep 0.2; done'"
 }
 
 #[test]
-fn auto_plain_when_not_a_tty() {
+fn auto_json_when_not_a_tty() {
     let harness = Harness::new(
         r#"
 [tasks.t]
@@ -790,14 +876,16 @@ cmd = "echo hi"
     let output = harness.run_auto(&["t"]);
     assert_eq!(output.status.code(), Some(0));
     let stdout = harness.stdout(&output);
-    assert!(stdout.contains("task \"t\": started"), "stdout: {stdout}");
+    let events = events(&output);
+    let finished = one_event(&events, "run_finished");
+    assert_eq!(finished["exit_code"], 0);
     assert!(
-        stdout.contains("completed successfully"),
-        "stdout: {stdout}"
+        events_of(&events, "output").any(|event| event["line"] == "hi"),
+        "JSON should stream output: {stdout}"
     );
     assert!(
         !stdout.contains('\x1b'),
-        "plain output must not contain ANSI: {stdout:?}"
+        "JSON output must not contain ANSI: {stdout:?}"
     );
 }
 

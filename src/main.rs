@@ -1,6 +1,8 @@
 mod cli;
 mod env;
+mod event;
 mod exec;
+mod json;
 mod list;
 mod options;
 mod select;
@@ -138,11 +140,7 @@ fn run() -> AppResult<i32> {
                 ));
             }
 
-            exec::set_plain(true);
-            let engine = exec::Engine::new(&spec, &order, execution);
-            let code = engine.run();
-
-            Ok(code)
+            Ok(json::run_json(&spec, &order, execution))
         }
         Err(select::SelectError::NoMatches) => Ok(2),
     }

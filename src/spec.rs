@@ -18,7 +18,7 @@ pub enum ResolveError {
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // consumed by spec validation/execution in later chunks
 pub struct Options {
-    /// None means "auto" (tui when attached to a TTY, plain otherwise).
+    /// None means "auto" (tui when attached to a TTY, json otherwise).
     pub ui: Option<String>,
     pub show_tree: bool,
     pub show_output: bool,
@@ -310,9 +310,14 @@ pub fn validate(spec: &Spec) -> Result<(), Vec<String>> {
     }
 
     if let Some(ui) = &spec.options.ui {
-        if ui != "tui" && ui != "plain" {
+        if ui != "tui" && ui != "json" {
+            let hint = if ui == "plain" {
+                " (plain was removed; use json)"
+            } else {
+                ""
+            };
             errors.push(format!(
-                "invalid ui value '{ui}' in [options]: expected 'tui' or 'plain'"
+                "invalid ui value '{ui}' in [options]: expected 'tui' or 'json'{hint}"
             ));
         }
     }

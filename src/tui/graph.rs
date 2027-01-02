@@ -15,8 +15,9 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Widget;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::model::LiveCommand;
 use crate::exec::{
-    completed_command_count, format_duration, CommandResult, LiveCommand, TaskResult, TaskStatus,
+    completed_command_count, format_duration, CommandResult, TaskResult, TaskStatus,
 };
 use crate::tui::render::parse_ansi;
 

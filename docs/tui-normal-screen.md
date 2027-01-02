@@ -8,6 +8,10 @@ Implementation deviations and limits are under "## Implementation notes" before
 References. The original proposal is kept at `docs/03-ratatui-refactor.md`
 for history; it is done and superseded by this doc.
 
+Output-mode status: `plain` was removed. `json` is the non-interactive UI and
+the non-TTY default; this doc remains the TUI layout/behavior spec. See
+`docs/event-system.md` for the event contract, JSONL output, and UI selection.
+
 ## Why
 
 - The current TUI enters the alternate screen, runs full-screen, leaves it, and

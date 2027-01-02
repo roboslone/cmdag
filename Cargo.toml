@@ -21,6 +21,7 @@ pkg-fmt = "tgz"
 [dependencies]
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha1 = "0.10"
 toml = { version = "0.8", features = ["preserve_order"] }
 uuid = { version = "1", features = ["v7"] }

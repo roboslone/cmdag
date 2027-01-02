@@ -5,8 +5,8 @@
 pub(crate) mod graph;
 mod model;
 pub(crate) mod render;
+pub(crate) mod state;
 pub(crate) mod terminal;
-
 pub use terminal::run_tui;
 
 #[cfg(test)]

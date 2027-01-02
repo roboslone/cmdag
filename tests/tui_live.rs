@@ -1375,7 +1375,7 @@ fn progress_bar_turns_red_when_a_task_fails() {
     let dir = TempDir::new().unwrap();
     let spec = write_spec(
         &dir,
-        "[tasks.bad]\ncmd = \"sleep 1; exit 1\"\n[tasks.work]\ncmd = \"sleep 5\"\n",
+        "[tasks.fast]\ncmd = \"echo fast\"\n[tasks.bad]\ncmd = \"sleep 1; exit 1\"\n[tasks.work]\ncmd = \"sleep 5\"\n",
     );
     let log_dir = dir.path().join("logs");
     let mut session = TuiSession::spawn_progress(&spec, &log_dir, "*", true);
@@ -1387,7 +1387,7 @@ fn progress_bar_turns_red_when_a_task_fails() {
     while Instant::now() < deadline {
         let bytes = session.bytes();
         let raw = String::from_utf8_lossy(&bytes);
-        if raw.contains("\u{1b}[38;2;255;0;0m") {
+        if raw.contains("\u{1b}[38;2;255;0;0") {
             saw_red = true;
             break;
         }

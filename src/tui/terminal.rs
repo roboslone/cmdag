@@ -31,14 +31,13 @@ use super::graph::{
     self, live_line_index, FailedOutputPolicy, GraphOptions, TreeCommands, OUTPUT_TAIL_LINES,
 };
 use super::model::{build_header, structural_max};
+use super::state::TuiState;
+use crate::event::Event as EngineEvent;
 use crate::exec::{self, Engine, ExecutionOptions, TaskResult, TaskStatus};
 use crate::spec::Spec;
 use crate::summary;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(100);
-/// How long startup waits for the engine to publish a non-pending task so the
-/// initial block reserves live lines that are actually in use.
-const STARTUP_SETTLE: Duration = Duration::from_millis(50);
 
 static SIGTERM_RECEIVED: AtomicBool = AtomicBool::new(false);
 static SIGHUP_RECEIVED: AtomicBool = AtomicBool::new(false);
@@ -426,8 +425,6 @@ pub fn run_tui(
 
     install_signal_handlers();
 
-    exec::set_plain(false);
-
     let run_id = execution.run_id.clone();
     let spec_path = spec_display;
 
@@ -457,37 +454,34 @@ pub fn run_tui(
         }
     };
 
-    let (code_tx, code_rx) = mpsc::channel::<i32>();
+    let (tx, rx) = mpsc::channel::<EngineEvent>();
     let engine_handle = {
         let engine = Arc::clone(&engine);
         thread::spawn(move || {
-            let code = engine.run();
-            let _ = code_tx.send(code);
+            let _ = engine.run(tx);
         })
     };
 
-    // Take the first snapshot after the engine has started scheduling so the
-    // initial block reserves live lines that are actually in use. The wait is
-    // capped: a spec with nothing runnable still starts immediately.
-    let initial_results = if alternate_screen {
-        engine.snapshot_live().0
-    } else {
-        let deadline = Instant::now() + STARTUP_SETTLE;
-        let mut snapshot = engine.snapshot_live().0;
-        while !order.is_empty()
-            && !snapshot
-                .values()
-                .any(|result| result.status != TaskStatus::Pending)
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(1));
-            snapshot = engine.snapshot_live().0;
+    let mut state = TuiState::new(execution.tail_lines);
+    loop {
+        match rx.recv() {
+            Ok(event) => {
+                let started = matches!(event, EngineEvent::RunStarted(_));
+                state.apply(event);
+                if started || state.finished() {
+                    break;
+                }
+            }
+            Err(_) => {
+                engine.interrupt_for_signal(libc::SIGINT);
+                let _ = engine_handle.join();
+                return 1;
+            }
         }
-        snapshot
-    };
-    let structural = structural_with_progress(
-        order,
-        &initial_results,
+    }
+    let mut structural = structural_with_progress(
+        state.order(),
+        state.results(),
         initial_show_tree,
         initial_show_output,
         progress,
@@ -560,9 +554,48 @@ pub fn run_tui(
     let mut spinner_frame = 0usize;
     let mut interrupt_requested = false;
     let mut signal_exit: Option<i32> = None;
+    let mut dirty = true;
+    let mut next_draw = Instant::now();
 
     let exit_code: i32 = loop {
-        let (results, current) = engine.snapshot_live();
+        while let Ok(event) = rx.try_recv() {
+            state.apply(event);
+            dirty = true;
+            if state.finished() {
+                break;
+            }
+        }
+        if state.finished() {
+            let code = state.exit_code().unwrap_or(1);
+            if interrupt_requested && drain_second_interrupt(Duration::from_millis(100)) {
+                break 130;
+            }
+            break code;
+        }
+
+        let new_structural = structural_with_progress(
+            state.order(),
+            state.results(),
+            show_tree,
+            show_output,
+            show_progress,
+        );
+        if new_structural > structural {
+            structural = new_structural;
+            if apply_resize(
+                &mut terminal,
+                &mut screen,
+                &mut viewport,
+                size().unwrap_or((80, 24)).0.max(1),
+                size().unwrap_or((80, 24)).1.max(1),
+                structural,
+            )
+            .is_err()
+            {
+                break 1;
+            }
+        }
+
         if SIGTERM_RECEIVED.load(Ordering::SeqCst) || SIGHUP_RECEIVED.load(Ordering::SeqCst) {
             let signal = if SIGTERM_RECEIVED.load(Ordering::SeqCst) {
                 libc::SIGTERM
@@ -575,13 +608,14 @@ pub fn run_tui(
             signal_exit = Some(128 + signal);
             break 128 + signal;
         }
+        let (results, current) = (state.results(), state.current());
         let (cols, rows) = size().unwrap_or((80, 24));
         let cols = cols.max(1);
         let rows = rows.max(1);
         let width = usize::from(cols);
-        let header = build_header(&results, &run_id, spec_path, width);
+        let header = build_header(results, &run_id, spec_path, width);
         let progress_counts = if show_progress {
-            Some(exec::command_progress(&results))
+            Some(exec::command_progress(results))
         } else {
             None
         };
@@ -590,24 +624,24 @@ pub fn run_tui(
         // to the terminal, so live timers line up with the summary.
         let layout = graph::graph_layout(
             order,
-            &results,
+            results,
             &header,
             show_tree,
             &live_raws,
-            Some(&current),
+            Some(current),
         );
         let layout = graph::graph_layout_fixed(
             order,
-            &results,
+            results,
             show_tree,
             &live_raws,
             layout.width.min(width),
-            Some(&current),
+            Some(current),
         );
         let graph_lines = graph::render_graph(
             order,
-            &results,
-            Some(&current),
+            results,
+            Some(current),
             &layout,
             GraphOptions {
                 show_tree,
@@ -625,60 +659,53 @@ pub fn run_tui(
         };
         let list_height = viewport_height.saturating_sub(1 + u16::from(show_progress));
 
-        if follow && list_height > 0 {
-            if let Some(index) = live_line_index(&graph_lines, &current) {
-                if index < offset || index + 1 > offset + usize::from(list_height) {
-                    offset = index.saturating_sub(usize::from(list_height / 2));
+        let due = dirty || Instant::now() >= next_draw;
+        if due {
+            if follow && list_height > 0 {
+                if let Some(index) = live_line_index(&graph_lines, current) {
+                    if index < offset || index + 1 > offset + usize::from(list_height) {
+                        offset = index.saturating_sub(usize::from(list_height / 2));
+                    }
                 }
             }
-        }
-        let max_offset = graph_lines
-            .lines
-            .len()
-            .saturating_sub(usize::from(list_height));
-        if offset > max_offset {
-            offset = max_offset;
-        }
-        let end = (offset + usize::from(list_height)).min(graph_lines.lines.len());
-        let visible: Vec<Line<'static>> = if end > offset {
-            graph_lines.lines[offset..end].to_vec()
-        } else {
-            Vec::new()
-        };
-
-        let bar_width = layout.width;
-        let any_failed = results
-            .values()
-            .any(|result| result.status == TaskStatus::Failed);
-        if draw_frame(
-            &mut terminal,
-            &visible,
-            &header,
-            progress_counts,
-            bar_width,
-            any_failed,
-        )
-        .is_err()
-        {
-            break 1;
-        }
-
-        if let Ok(code) = code_rx.try_recv() {
-            if engine.double_interrupt() {
-                break 130;
+            let max_offset = graph_lines
+                .lines
+                .len()
+                .saturating_sub(usize::from(list_height));
+            if offset > max_offset {
+                offset = max_offset;
             }
-            // The engine can finish between the two presses. Keep the loop
-            // alive briefly so a second Ctrl+C that arrives during shutdown is
-            // counted instead of landing after the process has exited.
-            if interrupt_requested && drain_second_interrupt(Duration::from_millis(100)) {
-                break 130;
+            let end = (offset + usize::from(list_height)).min(graph_lines.lines.len());
+            let visible: Vec<Line<'static>> = if end > offset {
+                graph_lines.lines[offset..end].to_vec()
+            } else {
+                Vec::new()
+            };
+
+            let bar_width = layout.width;
+            let any_failed = results
+                .values()
+                .any(|result| result.status == TaskStatus::Failed);
+            if draw_frame(
+                &mut terminal,
+                &visible,
+                &header,
+                progress_counts,
+                bar_width,
+                any_failed,
+            )
+            .is_err()
+            {
+                break 1;
             }
-            break code;
+            dirty = false;
+            next_draw = Instant::now() + FRAME_INTERVAL;
         }
 
         spinner_frame = spinner_frame.wrapping_add(1);
 
-        if event::poll(FRAME_INTERVAL).unwrap_or(false) {
+        let timeout = next_draw.saturating_duration_since(Instant::now());
+        if event::poll(timeout).unwrap_or(false) {
             match event::read() {
                 Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
                     KeyCode::Char('c')
@@ -699,7 +726,7 @@ pub fn run_tui(
                         // tail has its reserved rows instead of being clipped.
                         let structural = structural_with_progress(
                             order,
-                            &results,
+                            results,
                             show_tree,
                             show_output,
                             show_progress,
@@ -721,7 +748,7 @@ pub fn run_tui(
                         show_tree = !show_tree;
                         let structural = structural_with_progress(
                             order,
-                            &results,
+                            results,
                             show_tree,
                             show_output,
                             show_progress,
@@ -743,7 +770,7 @@ pub fn run_tui(
                         show_progress = !show_progress;
                         let structural = structural_with_progress(
                             order,
-                            &results,
+                            results,
                             show_tree,
                             show_output,
                             show_progress,
@@ -790,16 +817,13 @@ pub fn run_tui(
                 },
                 Ok(Event::Resize(_, _)) => {
                     let (cols, rows) = size().unwrap_or((80, 24));
-                    let structural = {
-                        let (results, _) = engine.snapshot_live();
-                        structural_with_progress(
-                            order,
-                            &results,
-                            show_tree,
-                            show_output,
-                            show_progress,
-                        )
-                    };
+                    let structural = structural_with_progress(
+                        state.order(),
+                        state.results(),
+                        show_tree,
+                        show_output,
+                        show_progress,
+                    );
                     if apply_resize(
                         &mut terminal,
                         &mut screen,
@@ -815,6 +839,7 @@ pub fn run_tui(
                 }
                 _ => {}
             }
+            dirty = true;
         }
     };
 
@@ -845,17 +870,33 @@ pub fn run_tui(
         return code;
     }
 
-    let results = engine.snapshot();
+    if !state.finished() {
+        // Draw/terminal failure or an unexpected early exit: stop the run
+        // before joining so we cannot block on a still-running task.
+        engine.interrupt_for_signal(libc::SIGINT);
+    }
+    let results = state
+        .final_results()
+        .cloned()
+        .unwrap_or_else(|| state.results().clone());
+    let order = state.order().to_vec();
     let (cols, _) = size().unwrap_or((80, 24));
     let width = usize::from(cols.max(1));
     let header = build_header(&results, &run_id, spec_path, width);
     let mut out = io::stdout();
-    let _ = summary::print_summary(order, &results, show_tree, &header, show_progress, &mut out);
+    let _ = summary::print_summary(
+        &order,
+        &results,
+        show_tree,
+        &header,
+        show_progress,
+        &mut out,
+    );
     let _ = out.flush();
 
     restore_signal_handlers();
     let _ = engine_handle.join();
-    if engine.double_interrupt() {
+    if engine.double_interrupt() || exit_code == 130 {
         130
     } else {
         exit_code

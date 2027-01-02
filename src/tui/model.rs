@@ -1,14 +1,60 @@
 //! Live header and block geometry. The graph itself is rendered by
 //! [`super::graph`] so the live TUI and the summary share one code path.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
 use indexmap::IndexMap;
 
-#[cfg(test)]
-use crate::exec::LiveCommand;
 use crate::exec::{command_progress, TaskResult, TaskStatus};
 use crate::tui::graph;
 #[cfg(test)]
 use crate::tui::graph::{FailedOutputPolicy, GraphOptions, TreeCommands};
+
+/// The command currently running for a task, with its live output tail.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveCommand {
+    pub raw: String,
+    pub start: Instant,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    tail_lines: usize,
+}
+
+impl LiveCommand {
+    pub(crate) fn new(raw: &str, start: Instant, tail_lines: usize) -> Self {
+        Self {
+            raw: raw.to_string(),
+            start,
+            tail: Arc::new(Mutex::new(VecDeque::new())),
+            tail_lines,
+        }
+    }
+
+    pub(crate) fn append_output(&self, line: String) {
+        let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        tail.push_back(line);
+        while tail.len() > self.tail_lines {
+            tail.pop_front();
+        }
+    }
+
+    pub(crate) fn tail_snapshot(&self) -> Vec<String> {
+        self.tail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl LiveCommand {
+    pub(crate) fn test_new(_task: &str, raw: &str) -> Self {
+        Self::new(raw, Instant::now(), 5)
+    }
+}
 
 /// Build the header text: run id, finished/total command counter, and the spec
 /// path when it fits the terminal width. The terminal renders it in a grey span.
@@ -192,6 +238,8 @@ mod tests {
             conditions: Vec::new(),
             all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
+            skip_reason: None,
+            skip_dependency: None,
         }
     }
 
@@ -211,6 +259,8 @@ mod tests {
             conditions: Vec::new(),
             all_commands: commands.iter().map(|command| command.raw.clone()).collect(),
             commands,
+            skip_reason: None,
+            skip_dependency: None,
         }
     }
 

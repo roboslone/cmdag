@@ -1,8 +1,8 @@
 # cmdag
 
 Run named tasks from a declarative `tasks.toml` DAG: dependencies, glob selection,
-env/dir expansion, per-command logs, concurrency, conditions, and a final plain
-summary. Single Rust binary, Unix/macOS only.
+env/dir expansion, per-command logs, concurrency, conditions, and either a TUI
+summary or a JSON event stream. Single Rust binary, Unix/macOS only.
 
 ## Demo
 
@@ -45,11 +45,11 @@ Unix/macOS only; Windows unsupported.
 cmdag                                     # list tasks (exit 0)
 cmdag 'update:*'                          # run tasks matching a glob (or alias)
 cmdag --spec path/to/tasks.toml build test
-cmdag --ui plain --concurrency 4 --log-dir ./logs --tail-lines 20
+cmdag --ui json --concurrency 4 --log-dir ./logs --tail-lines 20
 cmdag --ui tui --show-tree 'failed:*'
 ```
 
-Options: `--spec <path>`, `--ui plain|tui`, `--concurrency <n>` (0 = unlimited),
+Options: `--spec <path>`, `--ui tui|json`, `--concurrency <n>` (0 = unlimited),
 `--log-dir <dir>`, `--tail-lines <n>`, `--show-tree`, `--show-output`,
 `--progress <bool>`, `--dir <dir>`, and positional glob patterns. Spec options
 use the same names in kebab-case (`log-dir`, `tail-lines`, `show-tree`,
@@ -71,7 +71,7 @@ Spec discovery: `--spec` path (relative to `--dir`, `.toml` inferred) or
 
 ```toml
 [options]
-ui = "plain"              # tui | plain; omitted = auto (plain when not a TTY or TERM=dumb)
+ui = "json"              # tui | json; omitted = auto (TUI on a TTY, JSON otherwise)
 show-tree = false
 show-output = false
 progress = false            # show the TUI progress bar
@@ -116,14 +116,17 @@ glob metacharacters or control characters, and are capped at 128 characters.
   empty-but-set is kept, unset without default is empty. Expansion is not shell
   evaluation. Order: process → global env → global dir → task env → task dir.
 - Logs: written under `--log-dir`; the last `--tail-lines` lines feed the TUI
-  summary and failure tails. Plain mode prints per-task/command system messages
-  (start/finish, durations, exit codes, log paths, failure tails, skips) and
-  exits with the task status; it does not print the summary. The summary is
-  TUI-only.
+  summary/failure tails and the JSON `tail`/`truncated` fields. JSON writes the
+  raw event stream to stdout (one object per line): lifecycle, every output
+  line, command completion with log/tail/truncated, task completion with skip
+  reason/dependency, and a final `run_finished` with full results. JSON does
+  not print a TUI summary. The TUI renders the live graph and prints a summary
+  on exit. `plain` was removed; use `json` for non-interactive output.
 - Signals: the first SIGINT kills running process groups, stops new work, skips
-  pending tasks, and exits 1 (TUI prints the summary; plain prints system
-  messages); a second SIGINT exits 130. SIGTERM/SIGHUP stop the run and exit
-  143/129 without a summary (the TUI restores the terminal).
+  pending tasks, and exits 1 (TUI prints the summary; JSON emits
+  `run_finished` with `interrupted: true`); a second SIGINT exits 130. SIGTERM/
+  SIGHUP stop the run and exit 143/129 without a summary or `run_finished` (the
+  TUI restores the terminal).
 
 ## Exit codes
 
@@ -163,10 +166,11 @@ right-aligned in their own column immediately before the timer; skipped/pending
 tasks have no counter and keep their names left-aligned. The TUI summary's
 non-tree fail block shows only the failing command; the tree summary includes
 completed commands. Conditions aren't rendered. Output is
-line-based; a partial line appears when it completes. Ctrl+C: the first press
-interrupts and exits 1 (TUI prints the summary; plain prints system messages);
-a second exits 130. `--ui tui` without a TTY exits 4; non-TTY runs auto-select
-plain and do not print the summary.
+line-based; a partial line appears when it completes. Ctrl+C: the first press interrupts and exits 1 (TUI prints the summary; JSON
+emits `run_finished` with `interrupted: true`); a second exits 130. `--ui tui`
+without a TTY exits 4; non-TTY runs auto-select JSON and stream events without
+a TUI summary. See [docs/event-system.md](docs/event-system.md) for the event
+schema and UI selection rules.
 
 By default the TUI runs on the normal screen: a fixed-height inline block
 anchored at the cursor row, immediately after prior content (no blank

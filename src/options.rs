@@ -5,8 +5,8 @@ use crate::spec::{Options, Spec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiMode {
-    Plain,
     Tui,
+    Json,
 }
 
 pub fn effective_options(spec: &Spec, cli: &Cli) -> Options {
@@ -33,7 +33,7 @@ pub fn effective_options(spec: &Spec, cli: &Cli) -> Options {
 pub fn ui_mode(ui: &Option<String>, stdout_is_tty: bool) -> UiMode {
     match ui {
         Some(value) if value == "tui" => UiMode::Tui,
-        Some(_) => UiMode::Plain,
+        Some(_) => UiMode::Json,
         None => {
             let dumb = std::env::var("TERM")
                 .map(|term| term == "dumb")
@@ -41,7 +41,7 @@ pub fn ui_mode(ui: &Option<String>, stdout_is_tty: bool) -> UiMode {
             if stdout_is_tty && !dumb {
                 UiMode::Tui
             } else {
-                UiMode::Plain
+                UiMode::Json
             }
         }
     }

@@ -15,7 +15,7 @@ Arguments:
 
 Options:
   --spec <PATH>        Spec file (relative paths resolve against --dir; .toml inferred)
-  --ui <ui>            Output mode: plain or tui (default: auto)
+  --ui <ui>            Output mode: tui or json (default: auto; json when not a TTY)
   --show-tree <bool>   Show the task tree in the summary (tui)
   --show-output <bool> Show output blocks in the TUI
   --progress <bool>    Gradient progress bar under the TUI header (default: false)
@@ -128,9 +128,14 @@ where
                     }
                     "--ui" => {
                         let value = take_value(name, inline, &mut args)?;
-                        if value != "plain" && value != "tui" {
+                        if value != "tui" && value != "json" {
+                            let hint = if value == "plain" {
+                                " (plain was removed; use json)"
+                            } else {
+                                ""
+                            };
                             return Err(CliError::new(format!(
-                                "invalid --ui value '{value}': expected 'plain' or 'tui'"
+                                "invalid --ui value '{value}': expected 'tui' or 'json'{hint}"
                             )));
                         }
                         cli.ui = Some(value);

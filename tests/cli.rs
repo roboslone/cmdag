@@ -56,6 +56,41 @@ fn invalid_ui_value_exits_4() {
 }
 
 #[test]
+fn removed_plain_ui_is_rejected() {
+    let output = bin().arg("--ui").arg("plain").output().expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        stderr.contains("plain was removed") && stderr.contains("json"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn spec_plain_ui_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = write_spec(
+        dir.path(),
+        "tasks.toml",
+        "[options]\nui = \"plain\"\n\n[tasks.hello]\ncmd = \"echo hi\"\n",
+    );
+    let output = bin()
+        .arg("--spec")
+        .arg(&spec)
+        .arg("hello")
+        .output()
+        .expect("run");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(4));
+    assert!(
+        stderr.contains("plain was removed") && stderr.contains("json"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn invalid_boolean_exits_4() {
     let output = bin().arg("--show-tree").arg("yes").output().expect("run");
 
@@ -135,7 +170,7 @@ fn progress_flag_accepts_true_and_false() {
             .arg("--spec")
             .arg("tasks.toml")
             .arg("--ui")
-            .arg("plain")
+            .arg("json")
             .arg("--progress")
             .arg(value)
             .output()

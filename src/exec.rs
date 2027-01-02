@@ -7,7 +7,8 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,23 +17,10 @@ use indexmap::IndexMap;
 use sha1::{Digest, Sha1};
 
 use crate::env::{expand, expand_dir, resolve_task, ResolvedTask};
+use crate::event::{timestamp, CommandKind, Event, OutputStream, TaskManifest, TaskResultPayload};
+pub use crate::event::{SkipReason, TaskStatus};
 use crate::select::resolve_name;
 use crate::spec::Spec;
-
-static PLAIN_MODE: AtomicBool = AtomicBool::new(true);
-
-pub fn set_plain(plain: bool) {
-    PLAIN_MODE.store(plain, Ordering::SeqCst);
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskStatus {
-    Pending,
-    Running,
-    Succeeded,
-    Failed,
-    Skipped,
-}
 
 #[derive(Debug, Clone)]
 pub struct CommandResult {
@@ -55,6 +43,8 @@ pub struct TaskResult {
     pub commands: Vec<CommandResult>,
     /// All commands declared for the task, in execution order (conditions excluded).
     pub all_commands: Vec<String>,
+    pub skip_reason: Option<SkipReason>,
+    pub skip_dependency: Option<String>,
 }
 
 impl TaskResult {
@@ -97,38 +87,6 @@ pub(crate) fn command_progress(results: &IndexMap<String, TaskResult>) -> (usize
     (done, total)
 }
 
-/// The command currently running for a task, with its live log tail.
-#[derive(Debug, Clone)]
-pub struct LiveCommand {
-    pub task: String,
-    pub raw: String,
-    pub start: Instant,
-    tail: Arc<Mutex<VecDeque<String>>>,
-}
-
-impl LiveCommand {
-    pub fn tail_snapshot(&self) -> Vec<String> {
-        self.tail
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned()
-            .collect()
-    }
-}
-
-#[cfg(test)]
-impl LiveCommand {
-    pub fn test_new(task: &str, raw: &str) -> Self {
-        Self {
-            task: task.to_string(),
-            raw: raw.to_string(),
-            start: Instant::now(),
-            tail: Arc::new(Mutex::new(VecDeque::new())),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ExecutionOptions {
     pub log_dir: PathBuf,
@@ -146,7 +104,6 @@ pub struct ExecutionOptions {
 
 struct Inner {
     results: IndexMap<String, TaskResult>,
-    current: IndexMap<String, LiveCommand>,
     active: usize,
 }
 
@@ -206,7 +163,6 @@ pub struct Engine {
     runtimes: IndexMap<String, ResolvedTask>,
     options: ExecutionOptions,
     state: Arc<ExecState>,
-    printer: Arc<Mutex<()>>,
     interrupt: Arc<InterruptState>,
 }
 
@@ -255,16 +211,14 @@ impl Engine {
                         .get(name)
                         .map(|runtime| runtime.task.cmds.clone())
                         .unwrap_or_default(),
+                    skip_reason: None,
+                    skip_dependency: None,
                 },
             );
         }
 
         let state = Arc::new(ExecState {
-            inner: Mutex::new(Inner {
-                results,
-                current: IndexMap::new(),
-                active: 0,
-            }),
+            inner: Mutex::new(Inner { results, active: 0 }),
         });
         let interrupt = InterruptState::new();
 
@@ -274,13 +228,57 @@ impl Engine {
             runtimes,
             options,
             state,
-            printer: Arc::new(Mutex::new(())),
             interrupt,
         }
     }
 
-    pub fn run(&self) -> i32 {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+    pub fn run(&self, tx: mpsc::Sender<Event>) -> i32 {
+        let manifest = self
+            .order
+            .iter()
+            .map(|name| {
+                let runtime = self.runtimes.get(name).expect("runtime");
+                TaskManifest {
+                    name: name.clone(),
+                    dependencies: runtime.task.deps.clone(),
+                    commands: runtime.task.cmds.clone(),
+                    conditions: runtime.task.conditions.clone(),
+                }
+            })
+            .collect();
+
+        let sink = EventSink::new(
+            tx,
+            self.options.run_id.clone(),
+            absolute_path(&self.spec.path),
+            absolute_path(&self.options.log_dir),
+            self.options.tail_lines,
+            manifest,
+        );
+        sink.run_started();
+
+        self.execute(&sink);
+
+        let results = self.snapshot();
+        let interrupted = self.interrupt.interrupted.load(Ordering::SeqCst);
+        let double = self.interrupt.double.load(Ordering::SeqCst);
+        let exit_code = if double {
+            130
+        } else if interrupted
+            || results
+                .values()
+                .any(|result| result.status == TaskStatus::Failed)
+        {
+            1
+        } else {
+            0
+        };
+        sink.run_finished(&results, exit_code, interrupted, double);
+        exit_code
+    }
+
+    fn execute(&self, sink: &EventSink) {
+        let (task_tx, task_rx) = mpsc::channel::<String>();
         let mut handles: Vec<thread::JoinHandle<()>> = Vec::new();
 
         loop {
@@ -295,7 +293,7 @@ impl Engine {
                 if running == 0 {
                     break;
                 }
-                if rx.recv().is_err() {
+                if task_rx.recv().is_err() {
                     break;
                 }
                 continue;
@@ -313,23 +311,21 @@ impl Engine {
                             .get(name)
                             .map(|result| result.status == TaskStatus::Pending)
                             .unwrap_or(false);
-                        if pending && deps_blocking(&self.spec, &guard, name) {
-                            let now = Instant::now();
-                            let result = guard.results.get_mut(name).expect("task result");
-                            result.status = TaskStatus::Skipped;
-                            result.start = now;
-                            result.end = Some(now);
-                            drop(guard);
-                            note(
-                                &self.printer,
-                                format!(
-                                    "task \"{name}\": skipped in {}",
-                                    format_duration(Duration::ZERO)
-                                ),
-                            );
-                            guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-                            changed = true;
+                        if !pending {
+                            continue;
                         }
+                        let Some(dep) = blocking_dep(&self.spec, &guard, name) else {
+                            continue;
+                        };
+                        let now = Instant::now();
+                        let result = guard.results.get_mut(name).expect("task result");
+                        result.status = TaskStatus::Skipped;
+                        result.start = now;
+                        result.end = Some(now);
+                        result.skip_reason = Some(SkipReason::Dependency);
+                        result.skip_dependency = Some(dep);
+                        sink.task_completed(result);
+                        changed = true;
                     }
                     if !changed {
                         break;
@@ -361,15 +357,15 @@ impl Engine {
             for name in to_spawn {
                 let runtime = self.runtimes.get(&name).expect("runtime").clone();
                 let state = Arc::clone(&self.state);
-                let printer = Arc::clone(&self.printer);
                 let options = self.options.clone();
                 let interrupt = Arc::clone(&self.interrupt);
+                let sink = sink.clone();
                 let name = name.clone();
-                let sender = tx.clone();
+                let sender = task_tx.clone();
                 handles.push(thread::spawn(move || {
                     let task_name = name.clone();
                     let result =
-                        run_task(&runtime, &options, &printer, &interrupt, &state, &task_name);
+                        run_task(&runtime, &options, &interrupt, &state, &task_name, &sink);
                     let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.results.insert(name.clone(), result);
                     guard.active -= 1;
@@ -397,12 +393,12 @@ impl Engine {
                 break;
             }
 
-            if rx.recv().is_err() {
+            if task_rx.recv().is_err() {
                 break;
             }
         }
 
-        drop(tx);
+        drop(task_tx);
         for handle in handles {
             let _ = handle.join();
         }
@@ -417,24 +413,11 @@ impl Engine {
                     result.status = TaskStatus::Skipped;
                     result.start = now;
                     result.end = Some(now);
+                    result.skip_reason = Some(SkipReason::Interrupted);
+                    result.skip_dependency = None;
+                    sink.task_completed(result);
                 }
             }
-        }
-        let failed = inner
-            .results
-            .values()
-            .any(|result| result.status == TaskStatus::Failed);
-        drop(inner);
-        if double {
-            return 130;
-        }
-        if interrupted {
-            return 1;
-        }
-        if failed {
-            1
-        } else {
-            0
         }
     }
 
@@ -467,11 +450,6 @@ impl Engine {
         }
         self.interrupt.interrupted.store(true, Ordering::SeqCst);
     }
-
-    pub fn snapshot_live(&self) -> (IndexMap<String, TaskResult>, IndexMap<String, LiveCommand>) {
-        let guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (guard.results.clone(), guard.current.clone())
-    }
 }
 
 fn deps_ready(spec: &Spec, results: &Inner, name: &str) -> bool {
@@ -483,13 +461,215 @@ fn deps_ready(spec: &Spec, results: &Inner, name: &str) -> bool {
     })
 }
 
-fn deps_blocking(spec: &Spec, results: &Inner, name: &str) -> bool {
-    spec.tasks[name].deps.iter().any(|dep| {
-        resolve_name(spec, dep)
-            .and_then(|target| results.results.get(target.as_str()))
-            .map(|result| matches!(result.status, TaskStatus::Failed | TaskStatus::Skipped))
-            .unwrap_or(false)
-    })
+fn blocking_dep(spec: &Spec, results: &Inner, name: &str) -> Option<String> {
+    spec.tasks[name]
+        .deps
+        .iter()
+        .filter_map(|dep| {
+            let target = resolve_name(spec, dep)?;
+            let result = results.results.get(target.as_str())?;
+            match result.status {
+                TaskStatus::Failed | TaskStatus::Skipped => Some(target.clone()),
+                _ => None,
+            }
+        })
+        .next()
+}
+
+#[derive(Clone)]
+pub struct EventSink {
+    tx: mpsc::Sender<Event>,
+    run_id: String,
+    spec: String,
+    log_dir: String,
+    tail_lines: usize,
+    manifest: Vec<TaskManifest>,
+    seq: Arc<AtomicU64>,
+}
+
+impl EventSink {
+    pub fn new(
+        tx: mpsc::Sender<Event>,
+        run_id: String,
+        spec: String,
+        log_dir: String,
+        tail_lines: usize,
+        manifest: Vec<TaskManifest>,
+    ) -> Self {
+        Self {
+            tx,
+            run_id,
+            spec,
+            log_dir,
+            tail_lines,
+            manifest,
+            seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn next(&self) -> (u64, String) {
+        (self.seq.fetch_add(1, Ordering::Relaxed), timestamp())
+    }
+
+    fn send(&self, event: Event) {
+        let _ = self.tx.send(event);
+    }
+
+    pub fn run_started(&self) {
+        let (seq, ts) = self.next();
+        self.send(Event::RunStarted(crate::event::RunStartedPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            run_id: self.run_id.clone(),
+            spec: self.spec.clone(),
+            log_dir: self.log_dir.clone(),
+            tail_lines: self.tail_lines,
+            tasks: self.manifest.clone(),
+        }));
+    }
+
+    pub fn task_started(&self, task: &str) {
+        let (seq, ts) = self.next();
+        self.send(Event::TaskStarted(crate::event::TaskStartedPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            task: task.to_string(),
+        }));
+    }
+
+    pub fn command_started(&self, task: &str, kind: CommandKind, index: usize, raw: &str) {
+        let (seq, ts) = self.next();
+        self.send(Event::CommandStarted(crate::event::CommandStartedPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            task: task.to_string(),
+            kind,
+            index,
+            raw: raw.to_string(),
+        }));
+    }
+
+    pub fn output(
+        &self,
+        task: &str,
+        kind: CommandKind,
+        index: usize,
+        stream: OutputStream,
+        line: &str,
+    ) {
+        let (seq, ts) = self.next();
+        self.send(Event::Output(crate::event::OutputPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            task: task.to_string(),
+            kind,
+            index,
+            stream,
+            line: line.to_string(),
+        }));
+    }
+
+    pub fn command_completed(
+        &self,
+        task: &str,
+        kind: CommandKind,
+        index: usize,
+        result: &CommandResult,
+    ) {
+        let (seq, ts) = self.next();
+        self.send(Event::CommandCompleted(
+            crate::event::CommandCompletedPayload {
+                v: crate::event::SCHEMA_VERSION,
+                seq,
+                ts,
+                task: task.to_string(),
+                kind,
+                index,
+                raw: result.raw.clone(),
+                code: result.code,
+                duration_ms: result.duration.as_millis(),
+                log: result.log.display().to_string(),
+                tail: result.tail.clone(),
+                truncated: result.truncated,
+            },
+        ));
+    }
+
+    pub fn task_completed(&self, result: &TaskResult) {
+        let (seq, ts) = self.next();
+        self.send(Event::TaskCompleted(crate::event::TaskCompletedPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            task: result.name.clone(),
+            status: result.status,
+            duration_ms: result.duration().as_millis(),
+            skip_reason: result.skip_reason,
+            skip_dependency: result.skip_dependency.clone(),
+        }));
+    }
+
+    pub fn run_finished(
+        &self,
+        results: &IndexMap<String, TaskResult>,
+        exit_code: i32,
+        interrupted: bool,
+        double_interrupt: bool,
+    ) {
+        let (seq, ts) = self.next();
+        let (done, total) = command_progress(results);
+        self.send(Event::RunFinished(crate::event::RunFinishedPayload {
+            v: crate::event::SCHEMA_VERSION,
+            seq,
+            ts,
+            exit_code,
+            interrupted,
+            double_interrupt,
+            command_counts: crate::event::CommandCounts { done, total },
+            results: results.values().map(task_payload).collect(),
+        }));
+    }
+}
+
+fn task_payload(result: &TaskResult) -> TaskResultPayload {
+    TaskResultPayload {
+        name: result.name.clone(),
+        status: result.status,
+        duration_ms: result.duration().as_millis(),
+        skip_reason: result.skip_reason,
+        skip_dependency: result.skip_dependency.clone(),
+        conditions: result.conditions.iter().map(command_payload).collect(),
+        commands: result.commands.iter().map(command_payload).collect(),
+        all_commands: result.all_commands.clone(),
+    }
+}
+
+fn command_payload(command: &CommandResult) -> crate::event::CommandResultPayload {
+    crate::event::CommandResultPayload {
+        index: command.index,
+        raw: command.raw.clone(),
+        code: command.code,
+        duration_ms: command.duration.as_millis(),
+        log: command.log.display().to_string(),
+        tail: command.tail.clone(),
+        truncated: command.truncated,
+    }
+}
+
+fn absolute_path(path: &Path) -> String {
+    if path.is_absolute() {
+        path.display().to_string()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+            .display()
+            .to_string()
+    }
 }
 
 fn publish_partial(state: &Arc<ExecState>, name: &str, result: &TaskResult) {
@@ -502,23 +682,13 @@ fn publish_partial(state: &Arc<ExecState>, name: &str, result: &TaskResult) {
     }
 }
 
-fn set_current(state: &Arc<ExecState>, live: LiveCommand) {
-    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.current.insert(live.task.clone(), live);
-}
-
-fn clear_current(state: &Arc<ExecState>, task: &str) {
-    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.current.shift_remove(task);
-}
-
 fn run_task(
     runtime: &ResolvedTask,
     options: &ExecutionOptions,
-    printer: &Arc<Mutex<()>>,
     interrupt: &InterruptState,
     state: &Arc<ExecState>,
     name: &str,
+    sink: &EventSink,
 ) -> TaskResult {
     let start = Instant::now();
     let interrupted =
@@ -531,176 +701,96 @@ fn run_task(
         conditions: Vec::new(),
         commands: Vec::new(),
         all_commands: runtime.task.cmds.clone(),
+        skip_reason: None,
+        skip_dependency: None,
     };
 
-    note(printer, format!("task \"{}\": started", runtime.task.name));
+    sink.task_started(&runtime.task.name);
 
     for (index, condition) in runtime.task.conditions.iter().enumerate() {
-        note(
-            printer,
-            format!(
-                "task \"{}\": condition #{}: started",
-                runtime.task.name,
-                index + 1
-            ),
+        sink.command_started(
+            &runtime.task.name,
+            CommandKind::Condition,
+            index + 1,
+            condition,
         );
         let command = run_command(
-            state,
-            &runtime.task.name,
-            "conditions",
-            index + 1,
+            options,
             condition,
             &runtime.shell,
             &runtime.env,
             &runtime.dir,
-            options,
+            index + 1,
             interrupt,
-            false,
+            sink,
+            &runtime.task.name,
+            CommandKind::Condition,
+        );
+        sink.command_completed(
+            &runtime.task.name,
+            CommandKind::Condition,
+            index + 1,
+            &command,
         );
         result.conditions.push(command.clone());
         publish_partial(state, name, &result);
-        print_command_done(printer, &runtime.task.name, "condition", &command);
         if interrupted() {
             result.status = TaskStatus::Failed;
             result.end = Some(Instant::now());
-            note(
-                printer,
-                format!("task \"{}\": interrupted", runtime.task.name),
-            );
+            sink.task_completed(&result);
             return result;
         }
 
         if command.code != 0 {
             result.status = TaskStatus::Skipped;
+            result.skip_reason = Some(SkipReason::Condition);
             result.end = Some(Instant::now());
-            note(
-                printer,
-                format!(
-                    "task \"{}\": skipped in {}",
-                    runtime.task.name,
-                    format_duration(result.duration())
-                ),
-            );
+            sink.task_completed(&result);
             return result;
         }
     }
 
     for (index, command) in runtime.task.cmds.iter().enumerate() {
-        note(
-            printer,
-            format!(
-                "task \"{}\": command #{}: started",
-                runtime.task.name,
-                index + 1
-            ),
-        );
+        sink.command_started(&runtime.task.name, CommandKind::Command, index + 1, command);
         let result_command = run_command(
-            state,
-            &runtime.task.name,
-            "commands",
-            index + 1,
+            options,
             command,
             &runtime.shell,
             &runtime.env,
             &runtime.dir,
-            options,
+            index + 1,
             interrupt,
-            true,
+            sink,
+            &runtime.task.name,
+            CommandKind::Command,
+        );
+        sink.command_completed(
+            &runtime.task.name,
+            CommandKind::Command,
+            index + 1,
+            &result_command,
         );
         result.commands.push(result_command.clone());
         publish_partial(state, name, &result);
-        print_command_done(printer, &runtime.task.name, "command", &result_command);
         if interrupted() {
             result.status = TaskStatus::Failed;
             result.end = Some(Instant::now());
-            note(
-                printer,
-                format!("task \"{}\": interrupted", runtime.task.name),
-            );
+            sink.task_completed(&result);
             return result;
         }
 
         if result_command.code != 0 {
             result.status = TaskStatus::Failed;
             result.end = Some(Instant::now());
-            note(
-                printer,
-                format!(
-                    "task \"{}\": failed in {}",
-                    runtime.task.name,
-                    format_duration(result.duration())
-                ),
-            );
+            sink.task_completed(&result);
             return result;
         }
     }
 
     result.status = TaskStatus::Succeeded;
     result.end = Some(Instant::now());
-    note(
-        printer,
-        format!(
-            "task \"{}\": completed successfully in {}",
-            runtime.task.name,
-            format_duration(result.duration())
-        ),
-    );
+    sink.task_completed(&result);
     result
-}
-
-fn print_command_done(printer: &Arc<Mutex<()>>, task: &str, kind: &str, command: &CommandResult) {
-    if !PLAIN_MODE.load(Ordering::SeqCst) {
-        return;
-    }
-
-    let label = if command.truncated {
-        "output (truncated):"
-    } else {
-        "output:"
-    };
-
-    let head = if command.code == 0 {
-        format!(
-            "task \"{task}\": {kind} #{}: finished in {}, code: 0, log: {}",
-            command.index,
-            format_duration(command.duration),
-            command.log.display()
-        )
-    } else if kind == "condition" {
-        format!(
-            "task \"{task}\": {kind} #{}: finished in {}, code: {}, log: {}, {}",
-            command.index,
-            format_duration(command.duration),
-            command.code,
-            command.log.display(),
-            label
-        )
-    } else {
-        format!(
-            "task \"{task}\": {kind} #{}: failed in {}, code: {}, log: {}, {}",
-            command.index,
-            format_duration(command.duration),
-            command.code,
-            command.log.display(),
-            label
-        )
-    };
-
-    let _guard = printer.lock().unwrap_or_else(|e| e.into_inner());
-    println!("[{}] {head}", timestamp());
-    if command.code != 0 {
-        for line in &command.tail {
-            println!("    {line}");
-        }
-    }
-}
-
-fn note(printer: &Arc<Mutex<()>>, message: String) {
-    if !PLAIN_MODE.load(Ordering::SeqCst) {
-        return;
-    }
-    let _guard = printer.lock().unwrap_or_else(|e| e.into_inner());
-    println!("[{}] {message}", timestamp());
 }
 
 fn absolute_spec_dir(spec: &Spec) -> PathBuf {
@@ -732,12 +822,6 @@ fn process_env() -> IndexMap<String, String> {
         .collect()
 }
 
-fn timestamp() -> String {
-    chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
-}
-
 fn millis() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -764,6 +848,10 @@ struct Logger {
     tail: Arc<Mutex<VecDeque<String>>>,
     total: AtomicUsize,
     tail_lines: usize,
+    sink: EventSink,
+    task: String,
+    kind: CommandKind,
+    index: usize,
 }
 
 impl Logger {
@@ -771,6 +859,10 @@ impl Logger {
         path: &Path,
         tail_lines: usize,
         tail: Arc<Mutex<VecDeque<String>>>,
+        sink: EventSink,
+        task: String,
+        kind: CommandKind,
+        index: usize,
     ) -> io::Result<Arc<Self>> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -781,6 +873,10 @@ impl Logger {
             tail,
             total: AtomicUsize::new(0),
             tail_lines,
+            sink,
+            task,
+            kind,
+            index,
         }))
     }
 
@@ -805,20 +901,30 @@ impl Logger {
         out
     }
 
-    fn write(&self, stream: &str, line: &[u8]) {
-        let text = Self::decode_log_line(line);
+    fn record(&self, stream: &str, text: &str) {
         let timestamp = millis();
         if let Ok(mut file) = self.file.lock() {
             let _ = writeln!(file, "[{stream}] [{timestamp}] {text}");
         }
         {
             let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
-            tail.push_back(text);
+            tail.push_back(text.to_string());
             while tail.len() > self.tail_lines {
                 tail.pop_front();
             }
         }
         self.total.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn write(&self, stream: &str, line: &[u8]) {
+        let text = Self::decode_log_line(line);
+        self.record(stream, &text);
+        let stream = match stream {
+            "err" => OutputStream::Stderr,
+            _ => OutputStream::Stdout,
+        };
+        self.sink
+            .output(&self.task, self.kind, self.index, stream, &text);
     }
 
     fn tail_snapshot(&self) -> Vec<String> {
@@ -888,22 +994,33 @@ fn command_log_path(
 
 #[allow(clippy::too_many_arguments)]
 fn run_command(
-    state: &Arc<ExecState>,
-    task_name: &str,
-    kind: &str,
-    index: usize,
+    options: &ExecutionOptions,
     text: &str,
     shell: &str,
     env: &IndexMap<String, String>,
     dir: &Path,
-    options: &ExecutionOptions,
+    index: usize,
     interrupt: &InterruptState,
-    live: bool,
+    sink: &EventSink,
+    task_name: &str,
+    kind: CommandKind,
 ) -> CommandResult {
     let started = Instant::now();
-    let log = command_log_path(options, kind, index, task_name);
+    let kind_name = match kind {
+        CommandKind::Condition => "conditions",
+        CommandKind::Command => "commands",
+    };
+    let log = command_log_path(options, kind_name, index, task_name);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
-    let logger = match Logger::new(&log, options.tail_lines, Arc::clone(&tail)) {
+    let logger = match Logger::new(
+        &log,
+        options.tail_lines,
+        Arc::clone(&tail),
+        sink.clone(),
+        task_name.to_string(),
+        kind,
+        index,
+    ) {
         Ok(logger) => logger,
         Err(err) => {
             return CommandResult {
@@ -918,25 +1035,9 @@ fn run_command(
         }
     };
 
-    if live {
-        set_current(
-            state,
-            LiveCommand {
-                task: task_name.to_string(),
-                raw: text.to_string(),
-                start: started,
-                tail: Arc::clone(&tail),
-            },
-        );
-    }
-
-    let result = run_shell_command_inner(
+    run_shell_command_inner(
         logger, started, log, shell, text, env, dir, options, index, interrupt,
-    );
-    if live {
-        clear_current(state, task_name);
-    }
-    result
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -971,7 +1072,8 @@ fn run_shell_command_inner(
     let mut child = match child {
         Ok(child) => child,
         Err(err) => {
-            logger.write("err", format!("failed to spawn {shell}: {err}").as_bytes());
+            let message = format!("failed to spawn {shell}: {err}");
+            logger.record("err", &message);
             return CommandResult {
                 index,
                 raw: text.to_string(),
@@ -1050,9 +1152,10 @@ mod partial_publish_tests {
                 default_dir: None,
             },
         ));
+        let (tx, _rx) = mpsc::channel::<Event>();
         let worker = {
             let engine = Arc::clone(&engine);
-            thread::spawn(move || engine.run())
+            thread::spawn(move || engine.run(tx))
         };
 
         let deadline = Instant::now() + Duration::from_secs(5);
