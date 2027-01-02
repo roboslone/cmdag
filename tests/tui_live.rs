@@ -1201,14 +1201,14 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
         .expect("header line");
     let header_width = lines[header_idx].trim_end().chars().count();
     let bar = lines[header_idx + 1].trim_end();
-    let bar_width = bar.chars().filter(|c| *c == '–').count();
+    let bar_width = bar.chars().filter(|c| *c == '―').count();
     assert_eq!(
         bar_width, header_width,
         "bar should stop where the header stops:\n{screen}"
     );
     assert!(
-        bar.chars().all(|c| c == '–'),
-        "bar should use en dashes:\n{bar:?}"
+        bar.chars().all(|c| c == '―'),
+        "bar should use the horizontal bar character:\n{bar:?}"
     );
 
     let raw_bytes = session.bytes();
@@ -1218,8 +1218,8 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
         "gradient RGB colors missing from progress bar:\n{raw}"
     );
     assert!(
-        raw.contains('–') && !raw.contains('█') && !raw.contains('░'),
-        "progress bar should use en dashes, not blocks:\n{raw}"
+        raw.contains('―') && !raw.contains('█') && !raw.contains('░'),
+        "progress bar should use the horizontal bar character, not blocks:\n{raw}"
     );
 
     session.send_bytes(b"\x03");
@@ -1234,7 +1234,7 @@ fn tui_progress_bar_enabled_and_hidden_by_default() {
     let screen = default.screen();
     let has_bar = screen.lines().any(|line| {
         let line = line.trim_end();
-        !line.is_empty() && line.chars().all(|c| c == '–')
+        !line.is_empty() && line.chars().all(|c| c == '―')
     });
     assert!(!has_bar, "progress bar shown by default:\n{screen}");
 

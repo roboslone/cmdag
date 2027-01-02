@@ -312,18 +312,26 @@ fn progress_line(done: usize, total: usize, width: usize) -> Line<'static> {
         done as f64 / total as f64
     };
     let filled = (fraction * width as f64).round().clamp(0.0, width as f64) as usize;
-    let mut spans = Vec::with_capacity(width);
-    for index in 0..width {
-        if index < filled {
-            let t = if filled > 1 {
-                index as f64 / (filled - 1) as f64
+    // Fixed gradient across the whole bar: position `i` always uses the same
+    // filled color, independent of how much of the bar is filled.
+    let filled_colors: Vec<Color> = (0..width)
+        .map(|index| {
+            let t = if width > 1 {
+                index as f64 / (width - 1) as f64
             } else {
                 0.0
             };
-            spans.push(Span::styled("–", Style::default().fg(gradient_color(t))));
+            gradient_color(t)
+        })
+        .collect();
+    let mut spans = Vec::with_capacity(width);
+    for (index, color) in filled_colors.into_iter().enumerate() {
+        let color = if index < filled {
+            color
         } else {
-            spans.push(Span::styled("–", Style::default().fg(Color::DarkGray)));
-        }
+            Color::DarkGray
+        };
+        spans.push(Span::styled("―", Style::default().fg(color)));
     }
     Line::from(spans)
 }
@@ -794,5 +802,26 @@ pub fn run_tui(
         130
     } else {
         exit_code
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn gradient_is_fixed_across_full_bar() {
+        let line = progress_line(5, 10, 10);
+        assert_eq!(line.spans.len(), 10);
+        for (index, span) in line.spans.iter().take(5).enumerate() {
+            assert_eq!(span.content.as_ref(), "―");
+            assert_eq!(span.style.fg, Some(gradient_color(index as f64 / 9.0)));
+        }
+        for span in line.spans.iter().skip(5) {
+            assert_eq!(span.content.as_ref(), "―");
+            assert_eq!(span.style.fg, Some(Color::DarkGray));
+        }
+        // The last filled dash is position 4/9, not the gradient's end.
+        assert_ne!(line.spans[4].style.fg, Some(gradient_color(1.0)));
     }
 }
