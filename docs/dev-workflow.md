@@ -52,7 +52,7 @@ docker run --rm \
   If behavior looks wrong, use a new volume name or remove it.
 - Full Docker limitations (root/ownership, no devcontainer lifecycle, network,
   stale volumes, etc.): [devcontainer-limitations.md](devcontainer-limitations.md).
-- Last verified: 189 tests (80 unit, 32 cli, 23 exec, 33 tui_live, 21
+- Last verified: 190 tests (80 unit, 32 cli, 23 exec, 33 tui_live, 21
   validate) after the JSON/event-stream changes (plain removed). The canonical
   command is the source of truth; update this count when the suite changes.
 
