@@ -173,6 +173,14 @@ fn resolve_explicit(explicit: &Path, base: &Path) -> Result<PathBuf, ResolveErro
     } else {
         base.join(explicit)
     };
+    // An explicit directory is invalid even when a sibling .toml exists; the
+    // .toml inference only applies to non-directory paths.
+    if fs::metadata(&path)
+        .map(|meta| meta.is_dir())
+        .unwrap_or(false)
+    {
+        return Err(ResolveError::NotAFile(path.display().to_string()));
+    }
     let candidates: Vec<PathBuf> = if path.extension().is_some() {
         vec![path.clone()]
     } else {
@@ -524,6 +532,20 @@ mod tests {
         assert!(
             matches!(error, ResolveError::NotAFile(_)),
             "expected NotAFile, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_directory_with_toml_sibling_is_not_a_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(base.join("dev")).unwrap();
+        fs::write(base.join("dev.toml"), "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let error = resolve(Some(Path::new("dev")), &base, dir.path()).unwrap_err();
+        assert!(
+            matches!(error, ResolveError::NotAFile(_)),
+            "an explicit directory is invalid even with a .toml sibling, got {error:?}"
         );
     }
 

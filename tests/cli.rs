@@ -174,6 +174,23 @@ fn spec_path_is_directory_exits_4() {
 }
 
 #[test]
+fn spec_directory_with_toml_sibling_exits_4() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("dev")).unwrap();
+    write_spec(dir.path(), "dev.toml", "[tasks.a]\ncmd = \"true\"\n");
+
+    let output = bin()
+        .arg("--dir")
+        .arg(dir.path())
+        .arg("--spec")
+        .arg("dev")
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(4));
+}
+
+#[test]
 fn lists_tasks_alphabetically_with_descriptions() {
     let dir = tempfile::tempdir().unwrap();
     write_spec(
