@@ -55,9 +55,17 @@ Options: `--spec <path>`, `--ui plain|tui`, `--concurrency <n>` (0 = unlimited),
 use the same names in kebab-case (`log-dir`, `tail-lines`, `show-tree`,
 `show-output`, `progress`, `concurrency`, `dir`, `env`, `ui`). CLI > spec > default.
 
-Spec discovery, in order: `--spec` path, `./tasks.toml`, `$HOME/.config/cmdag/tasks.toml`,
-`$HOME/.config/dotfiles/cmdag/tasks.toml`, then up to 10 parent directories. A
-directory passed as `--spec` is invalid (exit 4); a missing spec exits 3.
+`--dir` is the base directory for spec discovery/resolution (default: cwd) and
+the default task working directory. A relative `--spec` resolves against `--dir`,
+and a missing `.toml` suffix is inferred (`dev` → `dev.toml`, falling back to an
+extension-less file). Without `--spec`, cmdag uses `<dir>/tasks.toml`; there are
+no home-config or upward searches. The spec option `dir` remains the global task
+working directory (resolved relative to the spec file); CLI `--dir` overrides it,
+and a task's own `dir` wins over both.
+
+Spec discovery: `--spec` path (relative to `--dir`, `.toml` inferred) or
+`<dir>/tasks.toml` (default cwd). A directory passed as `--spec` is invalid
+(exit 4); a missing spec exits 3.
 
 ## Spec example
 
@@ -70,7 +78,7 @@ progress = false            # show the TUI progress bar
 concurrency = 0           # 0 = no limit
 log-dir = "/tmp/cmdag"
 tail-lines = 5
-dir = "${HOME}/projects"  # optional global cwd; task dir wins
+dir = "${HOME}/projects"  # optional global cwd; CLI --dir overrides; task dir wins
 env = { SHELL = "/bin/sh" }  # process < global < task, per key
 
 [tasks.build]

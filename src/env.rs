@@ -85,11 +85,15 @@ pub struct ResolvedTask {
 ///
 /// Precedence (individual keys): process < global env < task env. Expansion
 /// order: global env, global dir, task env, task dir.
+///
+/// `global_dir` is the effective default task directory: an absolute CLI
+/// `--dir` when provided, otherwise the spec's global `dir` already resolved
+/// against the spec directory. Relative values are expanded against `spec_dir`.
 pub fn resolve_task(
     task: &Task,
     process_env: &IndexMap<String, String>,
     global_env: &IndexMap<String, String>,
-    global_dir: Option<&str>,
+    global_dir: Option<&Path>,
     spec_dir: &Path,
 ) -> ResolvedTask {
     // Process env base, then global env expanded in definition order.
@@ -98,7 +102,13 @@ pub fn resolve_task(
         let expanded = expand(value, &base);
         base.insert(key.clone(), expanded);
     }
-    let global_dir = global_dir.map(|dir| expand_dir(dir, &base, spec_dir));
+    let global_dir = global_dir.map(|dir| {
+        if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            expand_dir(&dir.to_string_lossy(), &base, spec_dir)
+        }
+    });
 
     // Task env expanded against process+global env, in definition order.
     for (key, value) in &task.env {

@@ -171,6 +171,7 @@ false
             tail_lines: 100,
             concurrency: 1,
             stdin_null: true,
+            default_dir: None,
         },
     );
     assert_eq!(engine.run(), 1, "command should fail after printing");

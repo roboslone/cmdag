@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use indexmap::IndexMap;
 use sha1::{Digest, Sha1};
 
-use crate::env::{resolve_task, ResolvedTask};
+use crate::env::{expand, expand_dir, resolve_task, ResolvedTask};
 use crate::select::resolve_name;
 use crate::spec::Spec;
 
@@ -107,6 +107,9 @@ pub struct ExecutionOptions {
     /// The TUI owns the terminal and runs commands in a background process
     /// group; inheriting stdin lets them block or get SIGTTIN/SIGTTOU.
     pub stdin_null: bool,
+    /// Absolute default working directory for tasks (CLI `--dir`), overriding
+    /// the spec's global `dir` and the spec file directory.
+    pub default_dir: Option<PathBuf>,
 }
 
 struct Inner {
@@ -180,16 +183,28 @@ impl Engine {
         let process_env = process_env();
         let spec_dir = absolute_spec_dir(spec);
 
+        // Resolve the spec's global dir once with the merged base env so the
+        // CLI default (absolute) can override it without re-expanding per task.
+        let mut base_env = process_env.clone();
+        for (key, value) in &spec.options.env {
+            let expanded = expand(value, &base_env);
+            base_env.insert(key.clone(), expanded);
+        }
+        let spec_global_dir = spec
+            .options
+            .dir
+            .as_deref()
+            .map(|dir| expand_dir(dir, &base_env, &spec_dir));
+        let global_dir = options
+            .default_dir
+            .as_deref()
+            .or(spec_global_dir.as_deref());
+
         let mut runtimes = IndexMap::new();
         for name in order {
             let task = &spec.tasks[name];
-            let resolved = resolve_task(
-                task,
-                &process_env,
-                &spec.options.env,
-                spec.options.dir.as_deref(),
-                &spec_dir,
-            );
+            let resolved =
+                resolve_task(task, &process_env, &spec.options.env, global_dir, &spec_dir);
             runtimes.insert(name.clone(), resolved);
         }
 
@@ -1000,6 +1015,7 @@ mod partial_publish_tests {
                 tail_lines: 5,
                 concurrency: 0,
                 stdin_null: false,
+                default_dir: None,
             },
         ));
         let worker = {

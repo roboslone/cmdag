@@ -58,8 +58,18 @@ fn run() -> AppResult<i32> {
         AppError::invalid(format!("failed to determine current directory: {err}"))
     })?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
+    let base_dir = match &cli.dir {
+        Some(dir) => {
+            if dir.is_absolute() {
+                dir.clone()
+            } else {
+                cwd.join(dir)
+            }
+        }
+        None => cwd.clone(),
+    };
 
-    let spec_path = match spec::resolve(cli.spec.as_deref(), &cwd, home.as_deref()) {
+    let spec_path = match spec::resolve(cli.spec.as_deref(), &base_dir, &cwd) {
         Ok(path) => path,
         Err(ResolveError::NotFound(reason)) => {
             return Err(AppError::not_found(format!("spec not found: {reason}")))
@@ -105,6 +115,13 @@ fn run() -> AppResult<i32> {
                 tail_lines: options.tail_lines,
                 concurrency: options.concurrency,
                 stdin_null: false,
+                default_dir: cli.dir.as_ref().map(|dir| {
+                    if dir.is_absolute() {
+                        dir.clone()
+                    } else {
+                        cwd.join(dir)
+                    }
+                }),
             };
             if ui == options::UiMode::Tui {
                 return Ok(tui::run_tui(

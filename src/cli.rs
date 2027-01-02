@@ -14,7 +14,7 @@ Arguments:
                       Without patterns, lists all tasks.
 
 Options:
-  --spec <PATH>        Path to the tasks.toml spec (skips discovery)
+  --spec <PATH>        Spec file (relative paths resolve against --dir; .toml inferred)
   --ui <ui>            Output mode: plain or tui (default: auto)
   --show-tree <bool>   Show the task tree in the summary (tui)
   --show-output <bool> Show output blocks in the TUI
@@ -24,7 +24,8 @@ Options:
   --concurrency <N>    Max concurrent tasks, 0 = unlimited (default: 0)
   --log-dir <PATH>     Directory for execution logs
   --tail-lines <N>     Number of output lines kept per command/condition
-  --dir <PATH>         Default working directory for tasks
+  --dir <PATH>         Base directory for spec discovery/resolution and default
+                      task working directory (default: current dir)
   -h, --help           Print this help and exit
   -V, --version        Print version and exit
 

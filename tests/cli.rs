@@ -262,79 +262,265 @@ fn discovers_spec_in_current_dir() {
 }
 
 #[test]
-fn discovers_spec_in_home_config_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
+fn dir_option_selects_spec_relative_to_it_and_sets_task_cwd() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("provision");
+    fs::create_dir_all(&base).unwrap();
+    write_spec(&base, "dev.toml", "[tasks.dev]\ncmd = \"pwd > pwd.txt\"\n");
+    let cwd = root.path().join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    write_spec(&cwd, "tasks.toml", "[tasks.decoy]\ncmd = \"echo decoy\"\n");
+
+    let output = bin()
+        .current_dir(&cwd)
+        .arg("--dir")
+        .arg(&base)
+        .arg("--spec")
+        .arg("dev")
+        .arg("dev")
+        .output()
+        .expect("run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pwd = fs::read_to_string(base.join("pwd.txt")).expect("task cwd should be --dir");
+    assert_eq!(
+        pwd.trim(),
+        base.canonicalize().unwrap().display().to_string()
+    );
+    assert!(
+        !cwd.join("pwd.txt").exists(),
+        "cwd decoy spec should not be used"
+    );
+}
+
+#[test]
+fn dir_option_sets_task_cwd_and_relative_dir_is_cwd_relative() {
+    let root = tempfile::tempdir().unwrap();
+    let specs = root.path().join("specs");
+    fs::create_dir_all(&specs).unwrap();
+    write_spec(&specs, "dev.toml", "[tasks.dev]\ncmd = \"pwd > pwd.txt\"\n");
+    let work = root.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let sub = work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+
+    let output = bin()
+        .current_dir(&work)
+        .arg("--dir")
+        .arg("sub")
+        .arg("--spec")
+        .arg(specs.join("dev.toml"))
+        .arg("dev")
+        .output()
+        .expect("run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pwd =
+        fs::read_to_string(sub.join("pwd.txt")).expect("relative --dir should be cwd-relative");
+    assert_eq!(
+        pwd.trim(),
+        sub.canonicalize().unwrap().display().to_string()
+    );
+    assert!(
+        !specs.join("pwd.txt").exists(),
+        "spec directory should not be the task cwd"
+    );
+}
+
+#[test]
+fn dir_option_overrides_spec_global_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let specs = root.path().join("specs");
+    fs::create_dir_all(&specs).unwrap();
+    write_spec(
+        &specs,
+        "dev.toml",
+        "[options]\ndir = \"spec-sub\"\n\n[tasks.dev]\ncmd = \"pwd > pwd.txt\"\n",
+    );
+    let work = root.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let sub = work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+
+    let output = bin()
+        .current_dir(&work)
+        .arg("--dir")
+        .arg("sub")
+        .arg("--spec")
+        .arg(specs.join("dev.toml"))
+        .arg("dev")
+        .output()
+        .expect("run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pwd = fs::read_to_string(sub.join("pwd.txt")).expect("CLI --dir should override spec dir");
+    assert_eq!(
+        pwd.trim(),
+        sub.canonicalize().unwrap().display().to_string()
+    );
+    assert!(
+        !specs.join("spec-sub").join("pwd.txt").exists(),
+        "spec global dir should not win over CLI --dir"
+    );
+}
+
+#[test]
+fn dir_option_defaults_spec_to_tasks_toml_in_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("base");
+    fs::create_dir_all(&base).unwrap();
+    write_spec(
+        &base,
+        "tasks.toml",
+        "[tasks.from-dir]\ndesc = \"from dir\"\n",
+    );
+    let cwd = root.path().join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    write_spec(
+        &cwd,
+        "tasks.toml",
+        "[tasks.from-cwd]\ndesc = \"from cwd\"\n",
+    );
+
+    let output = bin()
+        .current_dir(&cwd)
+        .arg("--dir")
+        .arg(&base)
+        .output()
+        .expect("run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("from-dir"), "stdout: {stdout}");
+    assert!(!stdout.contains("from-cwd"), "stdout: {stdout}");
+}
+
+#[test]
+fn explicit_spec_with_toml_extension_uses_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("base");
+    fs::create_dir_all(&base).unwrap();
+    write_spec(&base, "dev.toml", "[tasks.dev]\ndesc = \"dev\"\n");
+
+    let output = bin()
+        .current_dir(root.path())
+        .arg("--dir")
+        .arg(&base)
+        .arg("--spec")
+        .arg("dev.toml")
+        .output()
+        .expect("run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("dev: dev"), "stdout: {stdout}");
+}
+
+#[test]
+fn dir_option_with_relative_spec_and_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    let sub = work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    write_spec(&sub, "dev.toml", "[tasks.dev]\ncmd = \"pwd > pwd.txt\"\n");
+
+    let output = bin()
+        .current_dir(&work)
+        .arg("--dir")
+        .arg("sub")
+        .arg("--spec")
+        .arg("dev")
+        .arg("dev")
+        .output()
+        .expect("run");
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pwd = fs::read_to_string(sub.join("pwd.txt")).expect("spec and cwd should be under --dir");
+    assert_eq!(
+        pwd.trim(),
+        sub.canonicalize().unwrap().display().to_string()
+    );
+    assert!(
+        !work.join("pwd.txt").exists(),
+        "cwd should not be the spec root"
+    );
+}
+
+#[test]
+fn missing_relative_spec_reports_dir() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().join("base");
+    fs::create_dir_all(&base).unwrap();
+    let cwd = root.path().join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    write_spec(&cwd, "tasks.toml", "[tasks.decoy]\ncmd = \"true\"\n");
+
+    let output = bin()
+        .current_dir(&cwd)
+        .arg("--dir")
+        .arg(&base)
+        .arg("--spec")
+        .arg("nope")
+        .output()
+        .expect("run");
+
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nope.toml"), "stderr: {stderr}");
+    assert!(stderr.contains("base"), "stderr: {stderr}");
+}
+
+#[test]
+fn discovery_ignores_home_dotfiles_and_parents() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
     fs::create_dir_all(home.join(".config/cmdag")).unwrap();
+    fs::create_dir_all(home.join(".config/dotfiles/cmdag")).unwrap();
     write_spec(
         &home,
         ".config/cmdag/tasks.toml",
         "[tasks.from-home]\ndesc = \"home\"\n",
     );
-
-    let output = bin()
-        .current_dir(dir.path())
-        .env("HOME", &home)
-        .output()
-        .expect("run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("    from-home: home"), "stdout: {stdout}");
-}
-
-#[test]
-fn discovers_spec_in_dotfiles_config_dir() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    fs::create_dir_all(home.join(".config/dotfiles/cmdag")).unwrap();
     write_spec(
         &home,
         ".config/dotfiles/cmdag/tasks.toml",
         "[tasks.from-dotfiles]\ndesc = \"dotfiles\"\n",
     );
-
-    let output = bin()
-        .current_dir(dir.path())
-        .env("HOME", &home)
-        .output()
-        .expect("run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("    from-dotfiles: dotfiles"),
-        "stdout: {stdout}"
-    );
-}
-
-#[test]
-fn discovers_spec_in_parent_dir_within_10_hops() {
-    let dir = tempfile::tempdir().unwrap();
+    let upward = root.path().join("upward");
+    fs::create_dir_all(upward.join("a/b")).unwrap();
     write_spec(
-        dir.path(),
+        &upward,
         "tasks.toml",
         "[tasks.from-parent]\ndesc = \"parent\"\n",
     );
-    let nested = dir.path().join("a").join("b");
-    fs::create_dir_all(&nested).unwrap();
-
-    // Isolate HOME: a developer's ~/.config/dotfiles/cmdag would otherwise be
-    // found before the upward search and shadow the parent spec.
-    let home = dir.path().join("home");
-    fs::create_dir_all(&home).unwrap();
 
     let output = bin()
-        .current_dir(&nested)
+        .current_dir(upward.join("a/b"))
         .env("HOME", &home)
         .output()
         .expect("run");
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("    from-parent: parent"),
-        "stdout: {stdout}"
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "home/dotfiles/parent specs should not be discovered: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

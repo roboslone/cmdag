@@ -8,8 +8,6 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 
 pub const SPEC_FILE_NAME: &str = "tasks.toml";
-pub const CONFIG_DIR: &str = ".config/cmdag";
-pub const DOTFILES_CONFIG_DIR: &str = ".config/dotfiles/cmdag";
 
 #[derive(Debug, Clone)]
 pub enum ResolveError {
@@ -138,48 +136,78 @@ impl<T> OneOrMany<T> {
     }
 }
 
-/// Resolve the spec path: explicit `--spec`, else discovery.
-pub fn resolve(
-    explicit: Option<&Path>,
-    cwd: &Path,
-    home: Option<&Path>,
-) -> Result<PathBuf, ResolveError> {
-    if let Some(path) = explicit {
-        let meta =
-            fs::metadata(path).map_err(|_| ResolveError::NotFound(path.display().to_string()))?;
-        if meta.is_dir() {
-            return Err(ResolveError::NotAFile(path.display().to_string()));
+/// Resolve the spec path: explicit `--spec` (relative to `base`, `.toml`
+/// inferred), else `<base>/tasks.toml`. `base` is absolute; the returned path
+/// is made relative to `cwd` when possible so display stays short. Fixed
+/// per-user locations and upward searches are intentionally gone: `--dir`
+/// (default cwd) is the only discovery root.
+pub fn resolve(explicit: Option<&Path>, base: &Path, cwd: &Path) -> Result<PathBuf, ResolveError> {
+    let resolved = match explicit {
+        Some(path) => resolve_explicit(path, base)?,
+        None => {
+            let path = base.join(SPEC_FILE_NAME);
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => path,
+                Ok(meta) if meta.is_dir() => {
+                    return Err(ResolveError::NotAFile(path.display().to_string()));
+                }
+                Ok(_) => return Err(ResolveError::NotFound(path.display().to_string())),
+                Err(_) => {
+                    return Err(ResolveError::NotFound(format!(
+                        "searched {} for {SPEC_FILE_NAME}",
+                        base.display()
+                    )));
+                }
+            }
         }
-        return Ok(path.to_path_buf());
+    };
+    match explicit {
+        Some(path) if path.is_absolute() => Ok(resolved),
+        _ => Ok(strip_prefix_cwd(&resolved, cwd)),
     }
+}
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    candidates.push(cwd.join(SPEC_FILE_NAME));
-
-    if let Some(home) = home {
-        candidates.push(home.join(CONFIG_DIR).join(SPEC_FILE_NAME));
-        candidates.push(home.join(DOTFILES_CONFIG_DIR).join(SPEC_FILE_NAME));
-    }
-
-    // Upward search from the current dir, max 10 hops (cwd itself is hop 0, already checked).
-    for hop in 1..=10 {
-        let ancestor = cwd.ancestors().nth(hop);
-        match ancestor {
-            Some(dir) => candidates.push(dir.join(SPEC_FILE_NAME)),
-            None => break,
+fn resolve_explicit(explicit: &Path, base: &Path) -> Result<PathBuf, ResolveError> {
+    let path = if explicit.is_absolute() {
+        explicit.to_path_buf()
+    } else {
+        base.join(explicit)
+    };
+    let candidates: Vec<PathBuf> = if path.extension().is_some() {
+        vec![path.clone()]
+    } else {
+        // Prefer the conventional .toml name, then an extension-less file.
+        vec![path.with_extension("toml"), path]
+    };
+    let mut directory = None;
+    for candidate in &candidates {
+        match fs::metadata(candidate) {
+            Ok(meta) if meta.is_file() => return Ok(candidate.clone()),
+            Ok(meta) if meta.is_dir() => directory = Some(candidate.clone()),
+            Ok(_) => {}
+            Err(_) => {}
         }
     }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
+    if let Some(directory) = directory {
+        return Err(ResolveError::NotAFile(directory.display().to_string()));
     }
+    Err(ResolveError::NotFound(format!(
+        "spec '{}' not found (tried {})",
+        explicit.display(),
+        candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+}
 
-    Err(ResolveError::NotFound(
-        "searched current dir, $HOME/.config/cmdag, $HOME/.config/dotfiles/cmdag, and up to 10 parent dirs for tasks.toml"
-            .to_string(),
-    ))
+fn strip_prefix_cwd(path: &Path, cwd: &Path) -> PathBuf {
+    match path.strip_prefix(cwd) {
+        Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
+        Ok(_) => PathBuf::from("."),
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 /// Render a spec path for display, replacing a leading home directory with `~`.
@@ -420,6 +448,125 @@ mod tests {
         assert_eq!(
             display_path(Path::new("tasks.toml"), Some(home)),
             PathBuf::from("tasks.toml")
+        );
+    }
+
+    #[test]
+    fn resolve_relative_spec_uses_dir_and_infers_toml() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("dev.toml"), "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let resolved = resolve(Some(Path::new("dev")), &base, dir.path()).unwrap();
+        assert_eq!(resolved, PathBuf::from("base/dev.toml"));
+    }
+
+    #[test]
+    fn resolve_explicit_toml_extension_uses_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("dev.toml"), "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let resolved = resolve(Some(Path::new("dev.toml")), &base, dir.path()).unwrap();
+        assert_eq!(resolved, PathBuf::from("base/dev.toml"));
+    }
+
+    #[test]
+    fn resolve_absolute_spec_outside_cwd_stays_absolute() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cwd = dir.path().join("cwd");
+        let base = dir.path().join("base");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&base).unwrap();
+        let spec = dir.path().join("outside.toml");
+        fs::write(&spec, "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let resolved = resolve(Some(&spec), &base, &cwd).unwrap();
+        assert_eq!(resolved, spec);
+    }
+
+    #[test]
+    fn resolve_no_spec_uses_base_tasks_toml() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("tasks.toml"), "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let resolved = resolve(None, &base, dir.path()).unwrap();
+        assert_eq!(resolved, PathBuf::from("base/tasks.toml"));
+    }
+
+    #[test]
+    fn resolve_missing_spec_reports_tried_paths() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+
+        let error = resolve(Some(Path::new("nope")), &base, dir.path()).unwrap_err();
+        match error {
+            ResolveError::NotFound(message) => {
+                assert!(message.contains("nope.toml"), "{message}");
+                assert!(message.contains("nope"), "{message}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_directory_is_not_a_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(base.join("dev")).unwrap();
+
+        let error = resolve(Some(Path::new("dev")), &base, dir.path()).unwrap_err();
+        assert!(
+            matches!(error, ResolveError::NotAFile(_)),
+            "expected NotAFile, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_prefers_toml_over_extensionless_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("dev"), "extensionless").unwrap();
+        fs::write(base.join("dev.toml"), "[tasks.a]\ncmd = \"true\"\n").unwrap();
+
+        let resolved = resolve(Some(Path::new("dev")), &base, dir.path()).unwrap();
+        assert_eq!(resolved, PathBuf::from("base/dev.toml"));
+    }
+
+    #[test]
+    fn resolve_extensionless_file_fallback() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("base");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("dev"), "extensionless").unwrap();
+
+        let resolved = resolve(Some(Path::new("dev")), &base, dir.path()).unwrap();
+        assert_eq!(resolved, PathBuf::from("base/dev"));
+    }
+
+    #[test]
+    fn resolve_no_spec_does_not_search_parent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cwd = dir.path().join("project");
+        let base = cwd.join("base");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            cwd.parent().unwrap().join("tasks.toml"),
+            "[tasks.a]\ncmd = \"true\"\n",
+        )
+        .unwrap();
+
+        let error = resolve(None, &base, &cwd).unwrap_err();
+        assert!(
+            matches!(error, ResolveError::NotFound(_)),
+            "parent spec should not be discovered, got {error:?}"
         );
     }
 }
