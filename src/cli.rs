@@ -14,7 +14,7 @@ Arguments:
                       Without patterns, lists all tasks.
 
 Options:
-  --spec <PATH>        Path to the tasks.toml spec
+  --spec <PATH>        Path to the tasks.toml spec (skips discovery)
   --ui <ui>            Output mode: plain or tui (default: auto)
   --show-tree <bool>   Show the task tree in the summary (tui)
   --show-output <bool> Show output blocks in the TUI

@@ -95,7 +95,12 @@ fn invalid_toml_exits_4() {
     let dir = tempfile::tempdir().unwrap();
     write_spec(dir.path(), "tasks.toml", "this is not toml [[[");
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .output()
+        .expect("run");
 
     assert_eq!(output.status.code(), Some(4));
 }
@@ -109,7 +114,12 @@ fn unknown_toml_key_exits_4() {
         "[options]\nbogus = 1\n\n[tasks.a]\ncmd = \"true\"\n",
     );
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .output()
+        .expect("run");
 
     assert_eq!(output.status.code(), Some(4));
 }
@@ -140,13 +150,19 @@ cmd = "true"
 "#,
     );
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let spec = std::fs::canonicalize(dir.path().join("tasks.toml")).unwrap();
+
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg(&spec)
+        .output()
+        .expect("run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // macOS exposes /var as a symlink to /private/var, and the child process
-    // reports its canonical cwd, so canonicalize the expected spec path.
-    let spec = std::fs::canonicalize(dir.path().join("tasks.toml")).unwrap();
+    // The explicit spec is canonical, so the header and expectation match
+    // even though macOS exposes /var as a symlink to /private/var.
     let expected = format!(
         "Spec: {}\nAvailable tasks:\n    alpha: first\n    middle\n    zeta: last\n",
         spec.display()
@@ -180,7 +196,12 @@ fn no_patterns_do_not_execute_commands() {
         "[tasks.a]\ncmd = \"touch marker\"\n",
     );
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .output()
+        .expect("run");
 
     assert!(output.status.success());
     assert!(!dir.path().join("marker").exists());
@@ -298,7 +319,12 @@ fn spec_without_tasks_lists_header_only() {
     let dir = tempfile::tempdir().unwrap();
     write_spec(dir.path(), "tasks.toml", "[options]\n");
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .output()
+        .expect("run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -311,9 +337,52 @@ fn spec_with_empty_task_is_valid() {
     let dir = tempfile::tempdir().unwrap();
     write_spec(dir.path(), "tasks.toml", "[tasks.empty]\n");
 
-    let output = bin().current_dir(dir.path()).output().expect("run");
+    let output = bin()
+        .current_dir(dir.path())
+        .arg("--spec")
+        .arg("tasks.toml")
+        .output()
+        .expect("run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("    empty\n"));
+}
+
+#[test]
+fn explicit_spec_skips_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    // Decoy specs in cwd and a parent that discovery would otherwise find.
+    write_spec(
+        dir.path(),
+        "tasks.toml",
+        "[tasks.from-cwd]\ndesc = \"cwd\"\n",
+    );
+    let nested = dir.path().join("a").join("b");
+    fs::create_dir_all(&nested).unwrap();
+    let explicit_dir = dir.path().join("explicit");
+    fs::create_dir_all(&explicit_dir).unwrap();
+    let explicit = write_spec(
+        &explicit_dir,
+        "tasks.toml",
+        "[tasks.from-explicit]\ndesc = \"explicit\"\n",
+    );
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let output = bin()
+        .current_dir(&nested)
+        .env("HOME", &home)
+        .arg("--spec")
+        .arg(&explicit)
+        .output()
+        .expect("run");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("from-explicit: explicit"),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("from-cwd"), "stdout: {stdout}");
 }
