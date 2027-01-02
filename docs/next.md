@@ -13,6 +13,6 @@ All items from the original note are implemented and committed in `2551da1`:
   and red bar are actually colored (previously default foreground).
 
 Verification: devcontainer `cargo fmt`, `cargo clippy --all-targets -- -D
-warnings`, and `cargo test -q` are green (168 tests). `0.1.16` is not released.
+warnings`, and `cargo test -q` are green (187 tests). `v0.1.16` is released.
 
 See `docs/tui-progress-bar-spec.md` for the full spec and test list.

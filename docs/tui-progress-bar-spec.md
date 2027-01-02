@@ -1,7 +1,7 @@
 # TUI progress bar — spec and implementation
 
 Status: implemented and committed in `2551da1` on `main`.
-Last release: `v0.1.15` at `fb40452`; `0.1.16` is not released.
+Last release: `v0.1.16`.
 
 ## Intended behavior
 
@@ -80,7 +80,7 @@ Last release: `v0.1.15` at `fb40452`; `0.1.16` is not released.
   45 / full 123 vs timer 33); it now asserts the timer width with a comment.
   The alignment test's byte offsets were fixed to `chars().count()` because
   `―` is multibyte.
-- Not released: no tag, no 0.1.16, no push.
+- Released as `v0.1.16`.
 
 ## Notes
 

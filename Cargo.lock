@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "cmdag"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "ansi-to-tui",
  "assert_cmd",
