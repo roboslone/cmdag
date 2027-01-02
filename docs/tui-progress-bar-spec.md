@@ -1,7 +1,7 @@
 # TUI progress bar — spec and implementation
 
 Status: implemented and committed in `2551da1` on `main`.
-Last release: `v0.1.16`.
+Last release: `v0.2.0`.
 
 ## Intended behavior
 
@@ -74,13 +74,13 @@ Last release: `v0.1.16`.
 
 - Devcontainer (`cmdag-dev:latest`, `CARGO_TARGET_DIR=/tmp/target`):
   `cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test -q`
-  → 67 unit + 24 cli + 23 exec + 33 tui_live + 21 validate = 168 passed,
+  → 80 unit + 32 cli + 23 exec + 33 tui_live + 21 validate = 189 passed,
   0 failed. No host `cargo` used for verification.
 - The old `bar_width == header_width` assertion encoded the bug (header display
   45 / full 123 vs timer 33); it now asserts the timer width with a comment.
   The alignment test's byte offsets were fixed to `chars().count()` because
   `―` is multibyte.
-- Released as `v0.1.16`.
+- Released as `v0.2.0`.
 
 ## Notes
 
