@@ -10,7 +10,7 @@ use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
 
-use super::graph::TIMER_WIDTH;
+use super::graph::graph_layout_fixed;
 use super::model::{build_header, build_lines, build_lines_with_current, fit_line, structural_max};
 use super::render::parse_ansi;
 use super::terminal::resolve_inline_viewport;
@@ -406,9 +406,8 @@ fn live_timer_column_uses_summary_width() {
     );
     let order = vec!["run".to_string()];
 
-    // A 40-column timer/summary width: the timer starts at the summary width
-    // minus the timer slot plus the one-column gap, and the row is padded to
-    // the summary width (not the terminal edge).
+    // A 40-column summary width: the timer column is right-aligned to the
+    // width and sized to the longest timer; counters sit two columns before it.
     let lines = build_lines_with_current(&order, &results, &current, false, false, 0, 40);
     let stripped: Vec<String> = lines.iter().map(|line| strip_ansi(line)).collect();
     let line = stripped
@@ -422,12 +421,18 @@ fn live_timer_column_uses_summary_width() {
     );
     let trimmed = line.trim_end();
     let timer = trimmed.rsplit(' ').next().expect("timer");
-    let timer_start = trimmed.chars().count() - timer.chars().count();
-    assert_eq!(timer_start, 40 - TIMER_WIDTH + 1, "timer start: {line:?}");
+    let timer_char_start = trimmed.chars().count() - timer.chars().count();
+    let layout = graph_layout_fixed(&order, &results, false, &[], 40, None);
     assert_eq!(
-        &line[timer_start - 1..timer_start],
-        " ",
-        "expected one-column gap before the timer: {line:?}"
+        timer_char_start,
+        40 - layout.timer_width,
+        "timer start: {line:?}"
+    );
+    let timer_byte_start = line.rfind(timer).expect("timer");
+    assert_eq!(
+        &line[timer_byte_start - 2..timer_byte_start],
+        "  ",
+        "expected two-column gap before the timer: {line:?}"
     );
 }
 
@@ -991,7 +996,7 @@ fn tree_layout_uses_four_spaces_and_timers_after_a_one_column_gap() {
 }
 
 #[test]
-fn timers_start_after_a_one_column_gap_and_do_not_shift_content() {
+fn timers_rig_to_right_edge_with_two_space_gap() {
     let build = |duration: Duration| {
         let mut results = IndexMap::new();
         results.insert(
@@ -1003,31 +1008,41 @@ fn timers_start_after_a_one_column_gap_and_do_not_shift_content() {
             ),
         );
         let lines = build_lines(&["t".to_string()], &results, true, false, 80);
-        lines
+        let line = lines
             .into_iter()
             .find(|line| line.contains("echo work"))
-            .expect("command line")
+            .expect("command line");
+        let layout = graph_layout_fixed(&["t".to_string()], &results, true, &[], 80, None);
+        (strip_ansi(&line), layout)
     };
 
-    let short = strip_ansi(&build(Duration::from_millis(10)));
-    let long = strip_ansi(&build(Duration::from_millis(12_300)));
+    let (short, short_layout) = build(Duration::from_millis(10));
+    let (long, long_layout) = build(Duration::from_millis(12_300));
 
-    let timer_start = short.find("0.0s").expect("short timer");
     assert_eq!(visible_width(&short), 80);
     assert_eq!(visible_width(&long), 80);
-    assert_eq!(timer_start, long.find("12.3s").expect("long timer"));
+    let short_timer_start = short[..short.find("0.0s").expect("short timer")]
+        .chars()
+        .count();
+    let long_timer_start = long[..long.find("12.3s").expect("long timer")]
+        .chars()
+        .count();
     assert_eq!(
-        &short[..timer_start - 1],
-        &long[..timer_start - 1],
-        "content before the gap changed when the timer width changed"
+        short_timer_start,
+        80 - short_layout.timer_width,
+        "short timer should right-align to the layout width"
     );
     assert_eq!(
-        &short[timer_start - 1..timer_start],
-        " ",
-        "expected one-column gap before the timer"
+        long_timer_start,
+        80 - long_layout.timer_width,
+        "long timer should right-align to the layout width"
     );
-    assert!(short[timer_start..].starts_with("0.0s"));
-    assert!(long[timer_start..].starts_with("12.3s"));
+    let short_gap: String = short.chars().skip(short_timer_start - 2).take(2).collect();
+    assert_eq!(short_gap, "  ", "expected two-column gap before the timer");
+    let short_after: String = short.chars().skip(short_timer_start).collect();
+    let long_after: String = long.chars().skip(long_timer_start).collect();
+    assert!(short_after.starts_with("0.0s"), "{short_after:?}");
+    assert!(long_after.starts_with("12.3s"), "{long_after:?}");
     assert!(short.starts_with("    ✔ echo work"));
     assert!(long.starts_with("    ✔ echo work"));
 }

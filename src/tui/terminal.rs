@@ -28,8 +28,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::graph::{
-    self, live_line_index, timer_column_end, FailedOutputPolicy, GraphOptions, TreeCommands,
-    OUTPUT_TAIL_LINES,
+    self, live_line_index, FailedOutputPolicy, GraphOptions, TreeCommands, OUTPUT_TAIL_LINES,
 };
 use super::model::{build_header, structural_max};
 use crate::exec::{self, Engine, ExecutionOptions, TaskResult, TaskStatus};
@@ -589,13 +588,21 @@ pub fn run_tui(
         let live_raws: Vec<String> = current.values().map(|live| live.raw.clone()).collect();
         // Use the summary width (header or content plus the timer slot), clamped
         // to the terminal, so live timers line up with the summary.
-        let layout = graph::graph_layout(order, &results, &header, show_tree, &live_raws);
+        let layout = graph::graph_layout(
+            order,
+            &results,
+            &header,
+            show_tree,
+            &live_raws,
+            Some(&current),
+        );
         let layout = graph::graph_layout_fixed(
             order,
             &results,
             show_tree,
             &live_raws,
             layout.width.min(width),
+            Some(&current),
         );
         let graph_lines = graph::render_graph(
             order,
@@ -639,7 +646,7 @@ pub fn run_tui(
             Vec::new()
         };
 
-        let bar_width = timer_column_end(&results, Some(&current), &layout, show_tree);
+        let bar_width = layout.width;
         let any_failed = results
             .values()
             .any(|result| result.status == TaskStatus::Failed);

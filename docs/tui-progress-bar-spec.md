@@ -27,12 +27,14 @@ Last release: `v0.1.15` at `fb40452`; `0.1.16` is not released.
 
 ## Implementation
 
-- `src/tui/graph.rs::timer_column_end(results, current, layout, show_tree)`
-  returns the last column of the timer slot across the live graph. The timer
-  starts at `width - 15`; the end is the longest rendered timer plus the start,
-  clamped to the layout width. It includes task timers and, in tree mode,
-  command timers; outputs are excluded so a long output line cannot widen the
-  bar. `run_tui` passes this width to `draw_frame`.
+- `src/tui/graph.rs::graph_layout`/`graph_layout_fixed` compute a dynamic
+  `timer_width` (longest rendered task/command/live timer, min 1) and a
+  right-aligned timer column: the column occupies the last `timer_width`
+  cells, so the longest timer ends at the layout width and shorter timers
+  share its start column. The live bar width is `layout.width`; the summary
+  bar uses the header width (equal when the header is the widest content).
+  Outputs are excluded from the width so a long output line cannot widen the
+  timer column. `run_tui` passes `layout.width` to `draw_frame`.
 - `src/tui/terminal.rs::progress_line_with_status(done, total, width, failed)`
   builds the bar: filled cells use `Color::Rgb(255, 0, 0)` when `failed`,
   otherwise the fixed gradient; unfilled cells are `Color::DarkGray`. The fill
@@ -82,8 +84,10 @@ Last release: `v0.1.15` at `fb40452`; `0.1.16` is not released.
 
 ## Notes
 
-- The summary bar is full width equal to the summary header width, not the
-  timer column; the live bar uses the timer column. The two cases are covered
-  by separate tests.
-- The live bar width depends on the longest timer currently rendered; adding a
-  task with a longer timer widens it, while long output lines do not.
+- The summary bar is the summary header width; the live bar is the layout/
+  timer width. When content is wider than the header, the layout can be wider
+  than the header/bar (existing behavior); the new timer column is sized to
+  the longest timer and right-aligned to the layout width.
+- The live bar width is the layout width (timer column end), sized to the
+  longest timer; adding a task with a longer timer widens it, while long
+  output lines do not.

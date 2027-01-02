@@ -147,7 +147,9 @@ off by default and enabled with `--progress true` or `[options] progress = true`
 It sits under the header as `―` dashes: a fixed per-position gradient (first dash
 blue, last position green) over the filled prefix, DarkGray for the unfilled part,
 and solid red when any task has failed. Its width follows the timer column, not
-the header. The header and the bar share one aggregate: `[done/total]` commands
+the header. Timers and counters right-align to the header/content edge; the
+timer column is sized to the longest timer, with two columns between a counter
+and its timer. The header and the bar share one aggregate: `[done/total]` commands
 (conditions excluded), so they advance per command, not per task. The summary
 includes the bar only when it was enabled (or toggled on) at exit; that bar uses
 the same command counts and is full when every command completed (partial on

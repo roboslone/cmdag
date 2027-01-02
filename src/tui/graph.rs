@@ -20,8 +20,6 @@ use crate::exec::{
 };
 use crate::tui::render::parse_ansi;
 
-pub(crate) const TIMER_WIDTH: usize = 16;
-const TIMER_GAP: usize = 1;
 const COMMAND_INDENT: usize = 4;
 const COMMAND_LABEL_LIMIT: usize = 60;
 const OUTPUT_INDENT: usize = 4;
@@ -69,6 +67,10 @@ pub struct GraphLayout {
     pub name_pad_width: usize,
     pub command_pad_width: usize,
     pub counter_width: usize,
+    /// Width of the right-aligned timer column. The longest timer fills it;
+    /// shorter timers are left-aligned inside it, so all timer starts share a
+    /// column and the longest timer ends at `width`.
+    pub timer_width: usize,
 }
 
 fn layout_metrics(
@@ -76,7 +78,8 @@ fn layout_metrics(
     results: &IndexMap<String, TaskResult>,
     show_tree: bool,
     extra_commands: &[String],
-) -> (usize, usize, usize) {
+    current: Option<&IndexMap<String, LiveCommand>>,
+) -> (usize, usize, usize, usize) {
     let max_command_width = if show_tree {
         let mut max = results
             .values()
@@ -104,62 +107,6 @@ fn layout_metrics(
         .map(|counter| UnicodeWidthStr::width(counter.as_str()))
         .max()
         .unwrap_or(0);
-    (counter_width, name_width, max_command_width)
-}
-
-/// Natural width for the summary: header or content plus the timer slot.
-pub fn graph_layout(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    header: &str,
-    show_tree: bool,
-    extra_commands: &[String],
-) -> GraphLayout {
-    let (counter_width, name_width, max_command_width) =
-        layout_metrics(order, results, show_tree, extra_commands);
-    let content_head_width = (counter_width + name_width + 3).max(max_command_width + 7);
-    let width = plain_width(header).max(content_head_width + TIMER_WIDTH);
-    GraphLayout {
-        width,
-        name_pad_width: width
-            .saturating_sub(TIMER_WIDTH)
-            .saturating_sub(counter_width + 3),
-        command_pad_width: width.saturating_sub(TIMER_WIDTH).saturating_sub(7),
-        counter_width,
-    }
-}
-
-/// Layout for an already-chosen width (live width clamped to the terminal, and
-/// the test wrappers that receive a precomputed width).
-pub fn graph_layout_fixed(
-    order: &[String],
-    results: &IndexMap<String, TaskResult>,
-    show_tree: bool,
-    extra_commands: &[String],
-    width: usize,
-) -> GraphLayout {
-    let (counter_width, _name_width, _max_command_width) =
-        layout_metrics(order, results, show_tree, extra_commands);
-    let head_width = width.saturating_sub(TIMER_WIDTH);
-    GraphLayout {
-        width,
-        name_pad_width: head_width.saturating_sub(counter_width + 3),
-        command_pad_width: head_width.saturating_sub(7),
-        counter_width,
-    }
-}
-
-/// Last column of the timer slot across the live graph, i.e. the width the
-/// progress bar should use so it ends where the timers end. The timer starts
-/// at `width - 15` for both task and command rows; the end depends on the
-/// longest timer currently rendered. Outputs are excluded so a long output
-/// line cannot widen the bar past the timer column.
-pub fn timer_column_end(
-    results: &IndexMap<String, TaskResult>,
-    current: Option<&IndexMap<String, LiveCommand>>,
-    layout: &GraphLayout,
-    show_tree: bool,
-) -> usize {
     let mut max_timer = 0usize;
     for result in results.values() {
         max_timer = max_timer.max(format_duration(result.duration()).chars().count());
@@ -174,11 +121,53 @@ pub fn timer_column_end(
             max_timer = max_timer.max(format_duration(live.start.elapsed()).chars().count());
         }
     }
-    let timer_start = layout.width.saturating_sub(15);
-    timer_start
-        .saturating_add(max_timer)
-        .min(layout.width)
-        .max(1)
+    let timer_width = max_timer.max(1);
+    (counter_width, name_width, max_command_width, timer_width)
+}
+
+/// Layout for the live/summary graph. The timer column is right-aligned to
+/// `width` and sized to the longest timer; counters sit two columns before it.
+pub fn graph_layout(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    header: &str,
+    show_tree: bool,
+    extra_commands: &[String],
+    current: Option<&IndexMap<String, LiveCommand>>,
+) -> GraphLayout {
+    let (counter_width, name_width, max_command_width, timer_width) =
+        layout_metrics(order, results, show_tree, extra_commands, current);
+    let min_width =
+        (counter_width + name_width + timer_width + 5).max(max_command_width + timer_width + 8);
+    let width = plain_width(header).max(min_width);
+    GraphLayout {
+        width,
+        name_pad_width: width.saturating_sub(counter_width + timer_width + 5),
+        command_pad_width: width.saturating_sub(timer_width + 8),
+        counter_width,
+        timer_width,
+    }
+}
+
+/// Layout for an already-chosen width (live width clamped to the terminal, and
+/// the test wrappers that receive a precomputed width).
+pub fn graph_layout_fixed(
+    order: &[String],
+    results: &IndexMap<String, TaskResult>,
+    show_tree: bool,
+    extra_commands: &[String],
+    width: usize,
+    current: Option<&IndexMap<String, LiveCommand>>,
+) -> GraphLayout {
+    let (counter_width, _name_width, _max_command_width, timer_width) =
+        layout_metrics(order, results, show_tree, extra_commands, current);
+    GraphLayout {
+        width,
+        name_pad_width: width.saturating_sub(counter_width + timer_width + 5),
+        command_pad_width: width.saturating_sub(timer_width + 8),
+        counter_width,
+        timer_width,
+    }
 }
 
 pub(crate) fn plain_width(text: &str) -> usize {
@@ -329,7 +318,7 @@ fn task_line(
         }
         None => spans.push(Span::raw(" ".repeat(layout.counter_width))),
     }
-    spans.push(Span::raw(" "));
+    spans.push(Span::raw("  "));
     spans.push(Span::styled(timer, Style::default().fg(Color::DarkGray)));
     let used = spans_width(&spans);
     if used < layout.width {
@@ -348,9 +337,9 @@ fn command_row(
         vec![Span::raw(" ".repeat(COMMAND_INDENT)), glyph, Span::raw(" ")];
     spans.extend(padded_spans(label, layout.command_pad_width));
     // Two columns after the label keep the timer aligned with task lines,
-    // whose counter field is followed by one gap before the timer. The live
-    // current command uses this same row; a single gap shifts it one column
-    // left and shows up as a misaligned timer.
+    // whose counter field is followed by a two-column gap before the timer.
+    // The live current command uses this same row; a single gap shifts it
+    // one column left and shows up as a misaligned timer.
     spans.push(Span::raw(" "));
     spans.push(Span::raw(" "));
     spans.push(Span::styled(timer, Style::default().fg(Color::DarkGray)));
@@ -383,8 +372,8 @@ fn pending_command_line(raw: &str, layout: &GraphLayout) -> Line<'static> {
         Span::raw(" "),
     ];
     spans.extend(padded_spans(&label, layout.command_pad_width));
-    // Blank timer slot: one gap plus the remaining 15 columns.
-    spans.push(Span::raw(" ".repeat(TIMER_WIDTH + TIMER_GAP)));
+    // Blank timer slot: the full right-aligned timer column.
+    spans.push(Span::raw(" ".repeat(layout.timer_width)));
     finish_line(spans, layout.width)
 }
 

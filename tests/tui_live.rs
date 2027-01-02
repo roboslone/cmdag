@@ -1414,21 +1414,17 @@ fn progress_bar_aligns_with_timer_column() {
         .join("this-is-a-very-long-spec-file-name-for-the-tui-alignment-test.toml");
     std::fs::write(
         &spec_path,
-        "[tasks.very-long-task-name]\ncmd = \"sleep 30\"\n[tasks.x]\ncmd = \"echo x\"\n",
+        "[tasks.very-long-task-name]\ncmd = \"sleep 12\"\n[tasks.x]\ncmd = \"echo x\"\n[tasks.slow]\ncmd = \"sleep 30\"\n",
     )
     .unwrap();
     let log_dir = dir.path().join("logs");
     let mut session = TuiSession::spawn_progress(&spec_path, &log_dir, "*", true);
 
-    assert!(
-        session.wait_for_live(
-            &[b"very-long-task-name", b"\xE2\x80\x95", b"10.0s"],
-            Duration::from_secs(40)
-        ),
-        "no live frame:\n{}",
-        dump(&session)
-    );
-    let screen = session.screen();
+    // Capture the screen that matched, so a timer tick between the wait and
+    // the assertions cannot drop the expected value (timers change every second).
+    let screen = wait_for_tui_screen(&session, Duration::from_secs(40), |s| {
+        s.contains("very-long-task-name") && s.contains('―') && s.contains("12.0s")
+    });
     let lines: Vec<&str> = screen.lines().collect();
     let header_idx = lines
         .iter()
@@ -1443,10 +1439,13 @@ fn progress_bar_aligns_with_timer_column() {
     // `char_indices` yields byte offsets, which are wrong for the
     // multibyte `―` bar; compare cell counts instead.
     let bar_end = bar.chars().count().saturating_sub(1);
-    let timer_line = lines
+    let timer_line = match lines
         .iter()
-        .find(|line| line.contains("10.0s") && !line.trim_start().starts_with('['))
-        .expect("timer line:\n{screen}");
+        .find(|line| line.contains("12.0s") && !line.trim_start().starts_with('['))
+    {
+        Some(line) => line,
+        None => panic!("timer line:\n{screen}"),
+    };
     let timer_end = timer_line.trim_end().chars().count().saturating_sub(1);
     assert_eq!(
         bar_end, timer_end,

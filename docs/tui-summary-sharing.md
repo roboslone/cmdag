@@ -293,29 +293,30 @@ Share the layout computation (`layout_metrics` + `graph_layout` /
 `graph_layout_fixed`) so both renderers derive the same fields:
 
 - `counter_width` = widest `n/total` among counted tasks (no brackets).
-- `head_width` = width - 16 (timer slot).
-- `name_pad_width` = head_width - counter_width - 3 (the counter is flush
-  before the timer; there is no extra space after the counter).
-- `command_pad_width` = head_width - 7 (4-space indent + marker + space + label
-  padding + two-column gap before the timer).
+- `timer_width` = width of the longest rendered timer (task/command/live), min 1.
+- `name_pad_width` = width - counter_width - timer_width - 5
+  (marker + space + name + space + counter + two-column gap).
+- `command_pad_width` = width - timer_width - 8
+  (4-space indent + marker + space + label padding + two-column gap).
 - Task line: marker + space + name padded + space + counter right-aligned in
-  `counter_width` (blank column for pending/skipped/zero-command) + timer
-  right-aligned in 16. No brackets. No space between the counter column and
-  the timer slot.
+  `counter_width` (blank column for pending/skipped/zero-command) + two-column
+  gap + timer left-aligned in the `timer_width` column; the timer column's right
+  edge is `width`, so the longest timer ends at the header/content edge.
+  No brackets. Shorter timers share the start column and end earlier.
 - Tree command line: 4-space indent + marker + space + label padded to
-  `command_pad_width` + two-column gap + timer. Pending: dim `·`, blank timer.
-  The live current command uses the same row/gap (it is not a separate layout),
-  so its timer cannot drift from the task/command timers; pending rows reserve
-  the same timer slot with a blank timer.
-- Width: `max(header_width, content_head_width + 16)`; content head is
-  `counter_width + name_width + 3` or `max_command_width + 7` in tree mode.
-  Handles zero-command tasks, pending/skipped, failed tasks, wide characters,
-  and the live's extra running command.
+  `command_pad_width` + two-column gap + timer. Pending: dim `·`, blank timer
+  of `timer_width`. The live current command uses the same row/gap (it is not
+  a separate layout), so its timer cannot drift from the task/command timers;
+  pending rows reserve the same timer column with a blank timer.
+- Width: `max(header_width, counter_width + name_width + timer_width + 5,
+  max_command_width + timer_width + 8)`; handles zero-command tasks,
+  pending/skipped, failed tasks, wide characters, and the live's extra
+  running command.
 - Live width: `min(terminal cols, summary width)`. Summary width: header or
-  content + 16; fail blocks may make the serialized summary wider (current
-  behavior, see §8). The shared layout function computes the same fields; the
-  caller passes the width. Tree vs compact widths may differ by design; the
-  task-line logic must not.
+  content + `timer_width`; fail blocks may make the serialized summary wider
+  (current behavior, see §8). The shared layout function computes the same
+  fields; the caller passes the width. Tree vs compact widths may differ by
+  design; the task-line logic must not.
 - `structural_max` sizes the fixed live block; it is separate from the graph
   width and deliberately not counted for output (output scrolls/truncates).
 
@@ -460,8 +461,9 @@ Required coverage (actual tests):
   line are in the graph, the fail block repeats the task line, and the details
   are present. Summary tree command scope is executed lines (current behavior).
 - **Counters/layout:** `n/total`, no brackets, shared width (`0/11` vs ` 0/2`),
-  right-aligned, flush before the 16-column timer; skipped/pending no counter
-  and names left-aligned; timers align; zero-command tasks no counter.
+  right-aligned, two columns before the right-aligned timer column sized to
+  the longest timer; skipped/pending no counter and names left-aligned; timers
+  align; zero-command tasks no counter.
   Existing live/summary tests cover these.
 - **Live:** existing toggles (`t/T`, `o/O`), current command/spinner, pending
   commands, failed output policy, resize/alternate-screen, Ctrl+C

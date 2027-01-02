@@ -21,7 +21,7 @@ pub fn print_summary(
     show_progress: bool,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    let layout = graph::graph_layout(order, results, header, show_tree, &[]);
+    let layout = graph::graph_layout(order, results, header, show_tree, &[], None);
     let graph = graph::render_graph(
         order,
         results,
@@ -525,6 +525,87 @@ mod tests {
     }
 
     #[test]
+    fn summary_counters_and_timers_rig_to_right_edge_with_two_space_gap() {
+        let header = format!("[3/3] {}", "u".repeat(50));
+        let mut results = IndexMap::new();
+        results.insert(
+            "brew".to_string(),
+            task_exact(
+                "brew",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo one", &[]), command(0, "echo two", &[])],
+                Duration::from_secs(8),
+            ),
+        );
+        results.insert(
+            "docker".to_string(),
+            task_exact(
+                "docker",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo x", &[])],
+                Duration::from_secs(0),
+            ),
+        );
+        results.insert(
+            "mas".to_string(),
+            task_exact(
+                "mas",
+                TaskStatus::Succeeded,
+                vec![command(0, "echo m", &[])],
+                Duration::from_secs(10),
+            ),
+        );
+        let order = ["brew", "docker", "mas"]
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        print_summary(&order, &results, false, &header, false, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let stripped: Vec<String> = text.lines().map(strip_ansi).collect();
+        let width = header.chars().count();
+
+        let brew = stripped
+            .iter()
+            .find(|line| line.contains("brew"))
+            .expect("brew line");
+        let docker = stripped
+            .iter()
+            .find(|line| line.contains("docker"))
+            .expect("docker line");
+        let brew_timer = timer_column(brew).expect("brew timer");
+        let docker_timer = timer_column(docker).expect("docker timer");
+        let mas = stripped
+            .iter()
+            .find(|line| line.contains("mas"))
+            .expect("mas line");
+        let mas_timer = timer_column(mas).expect("mas timer");
+        assert_eq!(
+            brew_timer, docker_timer,
+            "timers should start in one column"
+        );
+        assert_eq!(brew_timer, mas_timer, "timers should start in one column");
+        assert_eq!(
+            brew_timer,
+            width - 5,
+            "timer column should be sized to the longest timer: {brew:?}"
+        );
+
+        let counter_byte = brew.find("2/2").expect("brew counter");
+        let counter_char_start = brew[..counter_byte].chars().count();
+        let counter_end = counter_char_start + "2/2".len();
+        let gap: String = brew
+            .chars()
+            .skip(counter_end)
+            .take(brew_timer - counter_end)
+            .collect();
+        assert_eq!(
+            gap, "  ",
+            "expected two spaces between counter and timer: {brew:?}"
+        );
+    }
+
+    #[test]
     fn summary_timers_are_gray_and_start_in_one_column() {
         let long_command = "x".repeat(80);
         let mut results = IndexMap::new();
@@ -822,7 +903,7 @@ mod tests {
             .expect("blank line before fail blocks");
         let summary_graph = &stripped[2..sep];
 
-        let layout = graph::graph_layout(&order, &results, header, false, &[]);
+        let layout = graph::graph_layout(&order, &results, header, false, &[], None);
         let rendered = graph::render_graph(
             &order,
             &results,
@@ -864,7 +945,7 @@ mod tests {
         );
         let order = vec!["bad".to_string()];
         let header = "[0/1] run-123 /tmp/spec.toml";
-        let layout = graph::graph_layout(&order, &results, header, false, &[]);
+        let layout = graph::graph_layout(&order, &results, header, false, &[], None);
 
         let live = graph::render_graph(
             &order,

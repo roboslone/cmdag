@@ -116,7 +116,7 @@ pub fn build_lines(
     show_output: bool,
     width: usize,
 ) -> Vec<String> {
-    let layout = graph::graph_layout_fixed(order, results, show_tree, &[], width);
+    let layout = graph::graph_layout_fixed(order, results, show_tree, &[], width, None);
     let graph = graph::render_graph(
         order,
         results,
@@ -145,7 +145,7 @@ pub fn build_lines_with_current(
     spinner_frame: usize,
     width: usize,
 ) -> Vec<String> {
-    let layout = graph::graph_layout_fixed(order, results, show_tree, &[], width);
+    let layout = graph::graph_layout_fixed(order, results, show_tree, &[], width, None);
     let graph = graph::render_graph(
         order,
         results,
