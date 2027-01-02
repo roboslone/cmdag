@@ -114,6 +114,9 @@ fn run() -> AppResult<i32> {
                     options.show_tree,
                     options.show_output,
                     cli.alternate_screen,
+                    &spec::display_path(&spec.path, home.as_deref())
+                        .display()
+                        .to_string(),
                 ));
             }
 

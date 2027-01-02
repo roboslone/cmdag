@@ -178,6 +178,22 @@ pub fn resolve(
     ))
 }
 
+/// Render a spec path for display, replacing a leading home directory with `~`.
+pub fn display_path(path: &Path, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else {
+        return path.to_path_buf();
+    };
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(rest) => {
+            let mut displayed = PathBuf::from("~");
+            displayed.push(rest);
+            displayed
+        }
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 /// Validate the whole spec: names/aliases, uniqueness, shadowing, unknown
 /// dependencies and cycles. Returns all human-readable problems.
 pub fn validate(spec: &Spec) -> Result<(), Vec<String>> {
@@ -372,4 +388,33 @@ pub fn parse_spec(path: &Path, contents: &str) -> Result<Spec, String> {
         options,
         tasks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_path_replaces_home_prefix_with_tilde() {
+        let home = Path::new("/home/alice");
+        assert_eq!(
+            display_path(
+                Path::new("/home/alice/.config/cmdag/tasks.toml"),
+                Some(home)
+            ),
+            PathBuf::from("~/.config/cmdag/tasks.toml")
+        );
+        assert_eq!(
+            display_path(Path::new("/home/alice"), Some(home)),
+            PathBuf::from("~")
+        );
+        assert_eq!(
+            display_path(Path::new("/tmp/tasks.toml"), Some(home)),
+            PathBuf::from("/tmp/tasks.toml")
+        );
+        assert_eq!(
+            display_path(Path::new("tasks.toml"), Some(home)),
+            PathBuf::from("tasks.toml")
+        );
+    }
 }

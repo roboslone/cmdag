@@ -318,6 +318,7 @@ pub fn run_tui(
     initial_show_tree: bool,
     initial_show_output: bool,
     alternate_screen: bool,
+    spec_display: &str,
 ) -> i32 {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!("cmdag: error: TUI requires an interactive terminal");
@@ -329,7 +330,7 @@ pub fn run_tui(
     exec::set_plain(false);
 
     let run_id = execution.run_id.clone();
-    let spec_path = spec.path.display().to_string();
+    let spec_path = spec_display;
 
     let engine = Arc::new(Engine::new(
         spec,
@@ -477,7 +478,7 @@ pub fn run_tui(
         let cols = cols.max(1);
         let rows = rows.max(1);
         let width = usize::from(cols);
-        let header = build_header(&results, &run_id, &spec_path, width);
+        let header = build_header(&results, &run_id, spec_path, width);
         let live_raws: Vec<String> = current.values().map(|live| live.raw.clone()).collect();
         // Use the summary width (header or content plus the timer slot), clamped
         // to the terminal, so live timers line up with the summary.
@@ -682,7 +683,7 @@ pub fn run_tui(
     let results = engine.snapshot();
     let (cols, _) = size().unwrap_or((80, 24));
     let width = usize::from(cols.max(1));
-    let header = build_header(&results, &run_id, &spec_path, width);
+    let header = build_header(&results, &run_id, spec_path, width);
     let mut out = io::stdout();
     let _ = summary::print_summary(order, &results, show_tree, &header, &mut out);
     let _ = out.flush();

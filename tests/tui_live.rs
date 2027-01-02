@@ -34,11 +34,23 @@ impl TuiSession {
             false,
             None,
             false,
+            None,
         )
     }
 
     fn spawn_show_tree(spec: &Path, log_dir: &Path, task: &str) -> Self {
-        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, true, None, false)
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            true,
+            None,
+            false,
+            None,
+        )
     }
 
     fn spawn_prelude(spec: &Path, log_dir: &Path, task: &str, prelude: &str) -> Self {
@@ -52,19 +64,44 @@ impl TuiSession {
             false,
             Some(prelude),
             false,
+            None,
         )
     }
 
     fn spawn_alternate(spec: &Path, log_dir: &Path, task: &str) -> Self {
-        Self::spawn_inner(spec, log_dir, Some(task), 100, 30, false, false, None, true)
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            false,
+            None,
+            true,
+            None,
+        )
     }
 
     fn spawn_size(spec: &Path, log_dir: &Path, task: Option<&str>, cols: u16, rows: u16) -> Self {
-        Self::spawn_inner(spec, log_dir, task, cols, rows, false, false, None, false)
+        Self::spawn_inner(
+            spec, log_dir, task, cols, rows, false, false, None, false, None,
+        )
     }
 
     fn spawn_serial(spec: &Path, log_dir: &Path) -> Self {
-        Self::spawn_inner(spec, log_dir, Some("*"), 100, 10, true, false, None, false)
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some("*"),
+            100,
+            10,
+            true,
+            false,
+            None,
+            false,
+            None,
+        )
     }
 
     fn spawn_serial_size(spec: &Path, log_dir: &Path, rows: u16) -> Self {
@@ -78,6 +115,22 @@ impl TuiSession {
             false,
             None,
             false,
+            None,
+        )
+    }
+
+    fn spawn_with_home(spec: &Path, log_dir: &Path, task: &str, home: &Path) -> Self {
+        Self::spawn_inner(
+            spec,
+            log_dir,
+            Some(task),
+            100,
+            30,
+            false,
+            false,
+            None,
+            false,
+            Some(home),
         )
     }
 
@@ -92,6 +145,7 @@ impl TuiSession {
         cli_show_tree: bool,
         prelude: Option<&str>,
         alternate_screen: bool,
+        home: Option<&Path>,
     ) -> Self {
         let mut args = vec![
             env!("CARGO_BIN_EXE_cmdag").to_string(),
@@ -129,19 +183,26 @@ impl TuiSession {
                     ws_ypixel: 0,
                 };
                 unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &window) };
-                let _ = match prelude {
-                    Some(prelude) => Command::new("/bin/sh")
-                        .arg("-c")
-                        .arg(format!("{prelude}; exec \"$0\" \"$@\""))
-                        .arg(&args[0])
-                        .args(&args[1..])
-                        .env("TERM", "xterm-256color")
-                        .exec(),
-                    None => Command::new(&args[0])
-                        .args(&args[1..])
-                        .env("TERM", "xterm-256color")
-                        .exec(),
+                let mut cmd = match prelude {
+                    Some(prelude) => {
+                        let mut cmd = Command::new("/bin/sh");
+                        cmd.arg("-c")
+                            .arg(format!("{prelude}; exec \"$0\" \"$@\""))
+                            .arg(args[0].clone())
+                            .args(args[1..].iter().cloned());
+                        cmd
+                    }
+                    None => {
+                        let mut cmd = Command::new(args[0].clone());
+                        cmd.args(args[1..].iter().cloned());
+                        cmd
+                    }
                 };
+                cmd.env("TERM", "xterm-256color");
+                if let Some(home) = home {
+                    cmd.env("HOME", home);
+                }
+                let _ = cmd.exec();
                 std::process::exit(127);
             }
             Fork::Parent(pid, master) => {
@@ -1060,6 +1121,33 @@ fn tui_propagates_failure_exit_code() {
     assert_eq!(session.wait_exit(Duration::from_secs(10)), Some(1));
     let output = dump(&session);
     assert!(output.contains("Command:"), "stdout: {output}");
+}
+
+#[test]
+fn tui_header_uses_tilde_for_home_spec() {
+    let dir = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let spec = write_spec(&home, "[tasks.work]\ncmd = \"sleep 5\"\n");
+    let mut session =
+        TuiSession::spawn_with_home(&spec, &dir.path().join("logs"), "work", home.path());
+
+    assert!(
+        session.wait_for_live(&[b"work"], Duration::from_secs(10)),
+        "no live frame:\n{}",
+        dump(&session)
+    );
+    let screen = session.screen();
+    assert!(
+        screen.contains("~/tasks.toml"),
+        "home spec not shown with tilde:\n{screen}"
+    );
+    assert!(
+        !screen.contains(&spec.display().to_string()),
+        "absolute home spec path still shown:\n{screen}"
+    );
+
+    session.send_bytes(b"\x03");
+    let _ = session.wait_exit(Duration::from_secs(5));
 }
 
 fn screen_contents(bytes: &[u8], rows: u16, cols: u16) -> String {
